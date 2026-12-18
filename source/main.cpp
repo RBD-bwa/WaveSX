@@ -167,12 +167,19 @@ bool loadTrackFile(const std::string& path) {
             mpg123_delete(mh);
             return false;
         }
-        unsigned char buf[16384];
+                unsigned char buf[32768];
         size_t done = 0;
-        while (mpg123_read(mh, buf, sizeof(buf), &done) == MPG123_OK && done > 0) {
-            s16* samples = (s16*)buf;
-            size_t count = done / sizeof(s16);
-            decoded.insert(decoded.end(), samples, samples + count);
+        while (true) {
+            int ret = mpg123_read(mh, buf, sizeof(buf), &done);
+            if (done > 0) {
+                s16* samples = (s16*)buf;
+                size_t count = done / sizeof(s16);
+                decoded.insert(decoded.end(), samples, samples + count);
+            }
+            if (ret == MPG123_NEW_FORMAT) continue;
+            if (ret != MPG123_OK) break;
+        }
+
         }
         mpg123_close(mh);
         mpg123_delete(mh);
@@ -238,7 +245,7 @@ int main(int argc, char* argv[]) {
     want.freq = OUT_RATE;
     want.format = AUDIO_S16SYS;
     want.channels = 2;
-    want.samples = 1024;
+    want.samples = 2048;
     want.callback = audioCallback;
     SDL_AudioDeviceID audioDev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     SDL_PauseAudioDevice(audioDev, 0);
