@@ -71,6 +71,10 @@ DEPENDS	:=	$(OFILES:.o=.d)
 $(OUTPUT).nro	:	$(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf	:	$(OFILES)
 
+%.ttf.o %_ttf.h : %.ttf
+	@echo $(notdir $<)
+	@$(bin2o)
+
 %.bin.o	%_bin.h :	%.bin
 	@echo $(notdir $<)
 	@$(bin2o)
