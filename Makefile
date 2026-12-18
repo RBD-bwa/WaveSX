@@ -5,11 +5,10 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libnx/switch_rules
 
-TARGET		:=	WaveSX
-BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data
 INCLUDES	:=	include
+LIBDIRS		:=	$(PORTLIBS)
 
 APP_TITLE	:=	WaveSX
 APP_AUTHOR	:=	P747
