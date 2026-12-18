@@ -14,10 +14,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Switch libraries
+            - name: Install Switch libraries
         run: |
-          sed -i 's/pkg.devkitpro.org/apt.devkitpro.org/g' /etc/pacman.conf /etc/pacman.d/* 2>/dev/null || true
+          find /etc /opt/devkitpro -name "*.conf" -o -name "*mirrorlist*" 2>/dev/null | xargs -r sed -i 's|https\?://pkg.devkitpro.org|https://devkitpro.org|g'
           dkp-pacman -Syu --noconfirm switch-sdl2 switch-sdl2_ttf switch-freetype switch-harfbuzz switch-bzip2 switch-libpng switch-zlib switch-mpg123 switch-mesa switch-libdrm_nouveau
+
 
       - name: Build WaveSX.nro
         run: |
