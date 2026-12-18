@@ -56,12 +56,12 @@ export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 all: $(BUILD)
 
 $(BUILD):
-	@[ -d $@ ] || mkdir -p $@
-	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+		@[ -d $@ ] || mkdir -p $@
+		@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 clean:
-	@echo clean ...
-	@rm -fr $(BUILD) $(TARGET).nro $(TARGET).nacp $(TARGET).elf
+		@echo clean ...
+		@rm -fr $(BUILD) $(TARGET).nro $(TARGET).nacp $(TARGET).elf
 
 else
 
@@ -71,12 +71,12 @@ $(OUTPUT).nro	:	$(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf	:	$(OFILES)
 
 %.ttf.o %_ttf.h : %.ttf
-	@echo $(notdir $<)
-	@$(bin2o)
+		@echo $(notdir $<)
+		@$(bin2o)
 
 %.bin.o	%_bin.h :	%.bin
-	@echo $(notdir $<)
-	@$(bin2o)
+		@echo $(notdir $<)
+		@$(bin2o)
 
 -include $(DEPENDS)
 
