@@ -246,9 +246,10 @@ int main(int argc, char* argv[]) {
     SDL_Window* win = SDL_CreateWindow("WaveSX", 0, 0, SCREEN_W, SCREEN_H, 0);
     SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 
-    TTF_Font* fontBig = TTF_OpenFontRW(SDL_RWFromConstMem(font_ttf, font_ttf_len), 1, 28);
-    TTF_Font* fontMed = TTF_OpenFontRW(SDL_RWFromConstMem(font_ttf, font_ttf_len), 1, 20);
-    TTF_Font* fontSmall = TTF_OpenFontRW(SDL_RWFromConstMem(font_ttf, font_ttf_len), 1, 16);
+    int fontLen = (int)(font_ttf_end - font_ttf);
+    TTF_Font* fontBig = TTF_OpenFontRW(SDL_RWFromConstMem(font_ttf, fontLen), 1, 28);
+    TTF_Font* fontMed = TTF_OpenFontRW(SDL_RWFromConstMem(font_ttf, fontLen), 1, 20);
+    TTF_Font* fontSmall = TTF_OpenFontRW(SDL_RWFromConstMem(font_ttf, fontLen), 1, 16);
 
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
