@@ -14,12 +14,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Switch libraries and font
+      - name: Install Switch libraries
         run: |
           sed -i 's/pkg.devkitpro.org/apt.devkitpro.org/g' /etc/pacman.conf /etc/pacman.d/* 2>/dev/null || true
-          dkp-pacman -Syu --noconfirm switch-sdl2 switch-sdl2_ttf switch-freetype switch-harfbuzz switch-bzip2 switch-libpng switch-zlib switch-mpg123 switch-mesa switch-libdrm_nouveau fonts-dejavu-core
-          mkdir -p data
-          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf data/font.ttf
+          dkp-pacman -Syu --noconfirm switch-sdl2 switch-sdl2_ttf switch-freetype switch-harfbuzz switch-bzip2 switch-libpng switch-zlib switch-mpg123 switch-mesa switch-libdrm_nouveau
 
       - name: Build WaveSX.nro
         run: |
