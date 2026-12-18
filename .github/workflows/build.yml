@@ -25,13 +25,25 @@ jobs:
           /opt/devkitpro/tools/bin/bin2s data/font.ttf -H build/font_ttf.h | /opt/devkitpro/devkitA64/bin/aarch64-none-elf-as -o build/font_ttf.o
           /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -O2 -std=gnu++17 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -Ibuild -I/opt/devkitpro/libnx/include -I/opt/devkitpro/portlibs/switch/include -I/opt/devkitpro/portlibs/switch/include/SDL2 -c source/main.cpp -o build/main.o
           /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -specs=/opt/devkitpro/libnx/switch.specs -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE build/main.o build/font_ttf.o -L/opt/devkitpro/libnx/lib -L/opt/devkitpro/portlibs/switch/lib -lSDL2_ttf -lfreetype -lharfbuzz -lbz2 -lpng -lz -lSDL2 -lmpg123 -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm -o WaveSX.elf
-          /opt/devkitpro/tools/bin/nacptool --create "WaveSX" "P747" "1.0.0" WaveSX.nacp
+          /opt/devkitpro/tools/bin/nacptool --create "WaveSX" "P747" "1.1.0" WaveSX.nacp
           /opt/devkitpro/tools/bin/elf2nro WaveSX.elf WaveSX.nro --nacp=WaveSX.nacp
 
-      - name: Package WaveSX
+      - name: Build WaveSX Background Sysmodule
         run: |
-          mkdir -p pack/switch/WaveSX pack/music
+          mkdir -p build_sys
+          /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -O2 -std=gnu++17 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -I/opt/devkitpro/libnx/include -I/opt/devkitpro/portlibs/switch/include -c sysmodule/source/main.cpp -o build_sys/main.o
+          /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -specs=/opt/devkitpro/libnx/switch.specs -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE build_sys/main.o -L/opt/devkitpro/libnx/lib -L/opt/devkitpro/portlibs/switch/lib -lmpg123 -lnx -lm -o build_sys/wavesx_bg.elf
+          /opt/devkitpro/tools/bin/elf2nso build_sys/wavesx_bg.elf build_sys/main.nso
+          python3 -c 'import struct; tid=0x420000000007E51F; name=b"WaveSX_BG".ljust(16,b"\x00"); aci0=b"ACI0"+struct.pack("<IIIIQQ",0,0,0,0,tid,0)+struct.pack("<IIIIII",0x40,0,0x40,0,0x40,0); acid=b"ACID"+b"\x00"*0x100+struct.pack("<IIIIQQ",0,0x100,0,0,tid,tid)+struct.pack("<IIIIII",0x140,0,0x140,0,0x140,0); meta=b"META"+struct.pack("<IIBBHIIII",0,0,1,0,0x10,0x600000,0,0x20000,2)+b"\x00"*16+name+b"\x00"*48+struct.pack("<IIII",0x80,len(aci0),0x80+len(aci0),len(acid)); open("build_sys/main.npdm","wb").write(meta+aci0+acid)'
+          /opt/devkitpro/tools/bin/build_pfs0 build_sys exefs.nsp
+
+      - name: Package WaveSX-Pack
+        run: |
+          mkdir -p pack/switch/WaveSX pack/music pack/atmosphere/contents/420000000007E51F/flags
           cp WaveSX.nro pack/switch/WaveSX/WaveSX.nro
+          cp exefs.nsp pack/atmosphere/contents/420000000007E51F/exefs.nsp
+          touch pack/atmosphere/contents/420000000007E51F/flags/boot2.flag
+          printf '{"name":"WaveSX BG","tid":"420000000007E51F","requires_reboot":false}' > pack/atmosphere/contents/420000000007E51F/toolbox.json
 
       - name: Upload WaveSX-Pack Artifact
         uses: actions/upload-artifact@v4
