@@ -21,7 +21,12 @@ jobs:
 
       - name: Build WaveSX.nro
         run: |
-          make -j$(nproc)
+          mkdir -p build
+          /opt/devkitpro/tools/bin/bin2s data/font.ttf -H build/font_ttf.h | /opt/devkitpro/devkitA64/bin/aarch64-none-elf-as -o build/font_ttf.o
+          /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -O2 -std=gnu++17 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -Ibuild -I/opt/devkitpro/libnx/include -I/opt/devkitpro/portlibs/switch/include -I/opt/devkitpro/portlibs/switch/include/SDL2 -c source/main.cpp -o build/main.o
+          /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -specs=/opt/devkitpro/libnx/switch.specs -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE build/main.o build/font_ttf.o -L/opt/devkitpro/libnx/lib -L/opt/devkitpro/portlibs/switch/lib -lSDL2_ttf -lfreetype -lharfbuzz -lbz2 -lpng -lz -lSDL2 -lmpg123 -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm -o WaveSX.elf
+          /opt/devkitpro/tools/bin/nacptool --create "WaveSX" "P747" "1.0.0" WaveSX.nacp
+          /opt/devkitpro/tools/bin/elf2nro WaveSX.elf WaveSX.nro --nacp=WaveSX.nacp
 
       - name: Package WaveSX
         run: |
