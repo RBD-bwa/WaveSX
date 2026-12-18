@@ -1,0 +1,37 @@
+name: Build WaveSX
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Switch libraries and font
+        run: |
+          sed -i 's/pkg.devkitpro.org/apt.devkitpro.org/g' /etc/pacman.conf /etc/pacman.d/* 2>/dev/null || true
+          dkp-pacman -Syu --noconfirm switch-sdl2 switch-sdl2_ttf switch-freetype switch-harfbuzz switch-bzip2 switch-libpng switch-zlib switch-mpg123 switch-mesa switch-libdrm_nouveau fonts-dejavu-core
+          mkdir -p data
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf data/font.ttf
+
+      - name: Build WaveSX.nro
+        run: |
+          make -j$(nproc)
+
+      - name: Package WaveSX
+        run: |
+          mkdir -p pack/switch/WaveSX pack/music
+          cp WaveSX.nro pack/switch/WaveSX/WaveSX.nro
+
+      - name: Upload WaveSX-Pack Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveSX-Pack
+          path: pack/
