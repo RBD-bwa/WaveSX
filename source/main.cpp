@@ -338,6 +338,8 @@ static const Theme g_themes[5] = {
 };
 
 int main(int argc, char* argv[]) {
+    mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/WaveSX", 0777);
+FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
     srand((unsigned int)time(NULL));
     mpg123_init();
     SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
@@ -680,5 +682,6 @@ int main(int argc, char* argv[]) {
     TTF_CloseFont(fontHero); TTF_CloseFont(fontMed); TTF_CloseFont(fontTiny); TTF_Quit();
     SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
     mpg123_exit();
-    return 0;
+    remove("sdmc:/config/WaveSX/active.lock");
+    return 0; 
 }
