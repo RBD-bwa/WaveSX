@@ -180,7 +180,7 @@ bool loadTrackFile(const std::string& path) {
             if (ret != MPG123_OK) break;
         }
 
-        }
+    
         mpg123_close(mh);
         mpg123_delete(mh);
     } else if (ext == "wav") {
