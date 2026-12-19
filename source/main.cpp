@@ -314,7 +314,7 @@ void loadStateOnStart(int& themeIdx, int& visMode, int& presetIdx, int& langIdx,
         else if (sscanf(line, "spd=%f", &fv) == 1) g_player.speed = std::max(0.5f, std::min(2.0f, fv));
         else if (sscanf(line, "mode=%d", &iv) == 1) g_player.playMode = iv % 3;
         else if (sscanf(line, "theme=%d", &iv) == 1) themeIdx = iv % 6;
-        else if (sscanf(line, "vis=%d", &iv) == 1) visMode = iv % 4;
+        else if (sscanf(line, "vis=%d", &iv) == 1) visMode = iv % 5;
         else if (sscanf(line, "preset=%d", &iv) == 1) presetIdx = iv % 6;
         else if (sscanf(line, "lang=%d", &iv) == 1) langIdx = iv % 2;
         else if (sscanf(line, "eq=%f,%f,%f,%f,%f", &eq[0], &eq[1], &eq[2], &eq[3], &eq[4]) == 5) {
@@ -388,8 +388,8 @@ int main(int argc, char* argv[]) {
     int fxCursor = 0;
     bool zenMode = false;
 
-    const char* visNamesEn[4]  = {"Spectrum Bars", "Oscilloscope", "Mirror Wave", "Retro Blocks"};
-    const char* visNamesRu[4]  = {"Столбики", "Осциллограф", "Зеркало", "Ретро-блоки"};
+    const char* visNamesEn[5]  = {"Spectrum Bars", "Oscilloscope", "Mirror Wave", "Retro Blocks", "Neon Ring"};
+    const char* visNamesRu[5]  = {"Столбики", "Осциллограф", "Зеркало", "Ретро-блоки", "Неоновое кольцо"};
     const char* modeNamesEn[3] = {"Next Track", "Loop Track", "Shuffle"};
     const char* modeNamesRu[3] = {"По очереди", "Повтор трека", "Случайно"};
     const char* bandNames[5]   = {"60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"};
@@ -433,6 +433,16 @@ int main(int argc, char* argv[]) {
         if (fill) SDL_RenderFillRect(ren, &r); else SDL_RenderDrawRect(ren, &r);
     };
 
+    auto lerpCol = [](SDL_Color a, SDL_Color b, float t) -> SDL_Color {
+        if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+        return {
+            (Uint8)(a.r + (b.r - a.r) * t),
+            (Uint8)(a.g + (b.g - a.g) * t),
+            (Uint8)(a.b + (b.b - a.b) * t),
+            255
+        };
+    };
+
     while (appletMainLoop()) {
         padUpdate(&pad);
         u64 kDown = padGetButtonsDown(&pad);
@@ -444,9 +454,9 @@ int main(int argc, char* argv[]) {
             zenMode = !zenMode;
         }
 
-        if (!tracks.empty()) {
-            if (kDown & HidNpadButton_StickR) playTrackAt((currentTrack + 1) % (int)tracks.size());
-            if (kDown & HidNpadButton_StickL) playTrackAt((currentTrack + (int)tracks.size() - 1) % (int)tracks.size());
+        if (!tracks.empty() && (zenMode || activeTab == 0)) {
+            if (kDown & HidNpadButton_Right) playTrackAt((currentTrack + 1) % (int)tracks.size());
+            if (kDown & HidNpadButton_Left)  playTrackAt((currentTrack + (int)tracks.size() - 1) % (int)tracks.size());
         }
 
         bool ended = false;
@@ -472,7 +482,7 @@ int main(int argc, char* argv[]) {
         if ((kDown & HidNpadButton_ZR) && !(kHeld & HidNpadButton_ZL)) activeTab = (activeTab + 1) % 3;
         if ((kDown & HidNpadButton_ZL) && !(kHeld & HidNpadButton_ZR)) activeTab = (activeTab + 2) % 3;
         if (kDown & HidNpadButton_Minus) themeIdx = (themeIdx + 1) % 6;
-        if (kDown & HidNpadButton_Y) visMode = (visMode + 1) % 4;
+        if (kDown & HidNpadButton_Y) visMode = (visMode + 1) % 5;
 
         if (kDown & HidNpadButton_X) {
             SDL_LockMutex(g_player.mtx);
@@ -574,16 +584,18 @@ int main(int argc, char* argv[]) {
         SDL_UnlockMutex(g_player.mtx);
 
         auto getBarColor = [&](int b, int totalBars, int levelPct) -> SDL_Color {
-            if (themeIdx == 5) {
-                Uint8 v = (Uint8)(140 + (levelPct * 115) / 100);
-                return {v, v, v, 255};
-            }
-            float t = (float)b / (float)(totalBars - 1);
-            Uint8 r = (Uint8)(127.5f * (1.0f + sinf(t * 5.2f + themeIdx * 1.1f)));
-            Uint8 g = (Uint8)(127.5f * (1.0f + sinf(t * 5.2f + 2.09f + themeIdx * 1.1f)));
-            Uint8 bl = (Uint8)(127.5f * (1.0f + sinf(t * 5.2f + 4.18f + themeIdx * 1.1f)));
-            if (levelPct > 75) { r = (Uint8)std::min(255, r + 55); g = (Uint8)std::min(255, g + 55); bl = (Uint8)std::min(255, bl + 55); }
-            return {r, g, bl, 255};
+            static const SDL_Color pal[6][3] = {
+                {{20, 75, 195, 255},  {0, 220, 255, 255},  {255, 65, 175, 255}},
+                {{140, 45, 5, 255},   {255, 135, 20, 255}, {255, 225, 70, 255}},
+                {{12, 85, 35, 255},   {85, 210, 60, 255},  {185, 255, 75, 255}},
+                {{110, 10, 30, 255},  {255, 45, 85, 255},  {255, 165, 185, 255}},
+                {{65, 25, 140, 255},  {185, 95, 255, 255}, {255, 210, 80, 255}},
+                {{65, 65, 65, 255},   {165, 165, 165, 255},{255, 255, 255, 255}}
+            };
+            float pos = (float)b / (float)(totalBars - 1);
+            float mix = pos * 0.65f + (levelPct / 100.0f) * 0.35f;
+            if (mix < 0.5f) return lerpCol(pal[themeIdx][0], pal[themeIdx][1], mix * 2.0f);
+            return lerpCol(pal[themeIdx][1], pal[themeIdx][2], (mix - 0.5f) * 2.0f);
         };
 
         if (zenMode) {
@@ -607,12 +619,34 @@ int main(int argc, char* argv[]) {
                     int h = (int)(spec[b] * 270.0f);
                     drawRect(40 + b * barW, 350 - h, barW - 8, h * 2, getBarColor(b, SPECTRUM_BARS, (int)(spec[b] * 100.0f)));
                 }
-            } else {
+            } else if (visMode == 3) {
                 int barW = 1200 / SPECTRUM_BARS;
                 for (int b = 0; b < SPECTRUM_BARS; b++) {
                     int blocks = (int)(spec[b] * 28.0f);
                     for (int k = 0; k < blocks; k++) {
                         drawRect(40 + b * barW, 650 - k * 21, barW - 10, 15, getBarColor(b, SPECTRUM_BARS, (k * 100) / 28));
+                    }
+                }
+            } else {
+                int cx = 640, cy = 345, baseR = 135, rays = 96;
+                for (int i = 0; i < rays; i++) {
+                    int b = (i * SPECTRUM_BARS) / rays;
+                    float ang = (2.0f * (float)M_PI * i) / rays, val = spec[b];
+                    SDL_Color rc = getBarColor(b, SPECTRUM_BARS, (int)(val * 100.0f));
+                    SDL_SetRenderDrawColor(ren, rc.r, rc.g, rc.b, 255);
+                    float rIn = baseR - val * 18.0f, rOut = baseR + 12.0f + val * 155.0f;
+                    int x1 = cx + (int)(cosf(ang) * rIn), y1 = cy + (int)(sinf(ang) * rIn);
+                    int x2 = cx + (int)(cosf(ang) * rOut), y2 = cy + (int)(sinf(ang) * rOut);
+                    SDL_RenderDrawLine(ren, x1, y1, x2, y2);
+                    SDL_RenderDrawLine(ren, x1 + 1, y1, x2 + 1, y2);
+                }
+                for (int ring = -2; ring <= 2; ring++) {
+                    for (int s = 0; s < 120; s++) {
+                        float a1 = (2.0f * (float)M_PI * s) / 120.0f, a2 = (2.0f * (float)M_PI * (s + 1)) / 120.0f;
+                        SDL_Color cc = getBarColor((s * SPECTRUM_BARS) / 120, SPECTRUM_BARS, 90);
+                        SDL_SetRenderDrawColor(ren, cc.r, cc.g, cc.b, 255);
+                        int r = baseR + ring;
+                        SDL_RenderDrawLine(ren, cx + (int)(cosf(a1) * r), cy + (int)(sinf(a1) * r), cx + (int)(cosf(a2) * r), cy + (int)(sinf(a2) * r));
                     }
                 }
             }
@@ -651,12 +685,31 @@ int main(int argc, char* argv[]) {
                 int h = (int)(spec[b] * 82.0f);
                 drawRect(60 + b * barW, 142 - h, barW - 6, h * 2, getBarColor(b, SPECTRUM_BARS, (int)(spec[b] * 100.0f)));
             }
-        } else {
+        } else if (visMode == 3) {
             int barW = 1160 / SPECTRUM_BARS;
             for (int b = 0; b < SPECTRUM_BARS; b++) {
                 int blocks = (int)(spec[b] * 12.0f);
                 for (int k = 0; k < blocks; k++) {
                     drawRect(60 + b * barW, 232 - k * 14, barW - 8, 10, getBarColor(b, SPECTRUM_BARS, (k * 100) / 12));
+                }
+            }
+        } else {
+            int cx = 640, cy = 135, baseR = 54, rays = 72;
+            for (int i = 0; i < rays; i++) {
+                int b = (i * SPECTRUM_BARS) / rays;
+                float ang = (2.0f * (float)M_PI * i) / rays, val = spec[b];
+                SDL_Color rc = getBarColor(b, SPECTRUM_BARS, (int)(val * 100.0f));
+                SDL_SetRenderDrawColor(ren, rc.r, rc.g, rc.b, 255);
+                float rIn = baseR - val * 8.0f, rOut = baseR + 6.0f + val * 44.0f;
+                SDL_RenderDrawLine(ren, cx + (int)(cosf(ang) * rIn), cy + (int)(sinf(ang) * rIn), cx + (int)(cosf(ang) * rOut), cy + (int)(sinf(ang) * rOut));
+            }
+            for (int ring = -1; ring <= 1; ring++) {
+                for (int s = 0; s < 90; s++) {
+                    float a1 = (2.0f * (float)M_PI * s) / 90.0f, a2 = (2.0f * (float)M_PI * (s + 1)) / 90.0f;
+                    SDL_Color cc = getBarColor((s * SPECTRUM_BARS) / 90, SPECTRUM_BARS, 90);
+                    SDL_SetRenderDrawColor(ren, cc.r, cc.g, cc.b, 255);
+                    int r = baseR + ring;
+                    SDL_RenderDrawLine(ren, cx + (int)(cosf(a1) * r), cy + (int)(sinf(a1) * r), cx + (int)(cosf(a2) * r), cy + (int)(sinf(a2) * r));
                 }
             }
         }
@@ -755,8 +808,8 @@ int main(int argc, char* argv[]) {
         }
 
         drawText(fontTiny,
-            langIdx ? "[A] Выбор  [B] Пауза  [L3/R3] Пред/След трек  [L/R] Мотать 5с  [ZL+ZR] Только спектр  [-] Тема  [+] Выход"
-                    : "[A] Select  [B] Pause  [L3/R3] Prev/Next Track  [L/R] Seek 5s  [ZL+ZR] Pure EQ  [-] Theme  [+] Exit",
+            langIdx ? "[A] Выбор  [B] Пауза  [<-/->] Пред/След трек  [L/R] Мотать 5с  [ZL+ZR] Только спектр  [-] Тема  [+] Выход"
+                    : "[A] Select  [B] Pause  [<-/->] Prev/Next Track  [L/R] Seek 5s  [ZL+ZR] Pure EQ  [-] Theme  [+] Exit",
             640, 688, T.muted, true);
         SDL_RenderPresent(ren);
     }
