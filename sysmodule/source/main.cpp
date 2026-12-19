@@ -115,11 +115,13 @@ static std::vector<std::string> listTracks(void) {
 }
 
 static u64 readGlobalButtons(void) {
-    HidNpadCommonState st = {0};
-    if (hidGetNpadStatesCommon(HidNpadIdType_Handheld, &st, 1) > 0 && (st.attributes & HidNpadAttribute_IsConnected)) return st.buttons;
-    if (hidGetNpadStatesCommon(HidNpadIdType_No1, &st, 1) > 0 && (st.attributes & HidNpadAttribute_IsConnected)) return st.buttons;
+    HidNpadHandheldState hh = {0};
+    if (hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &hh, 1) > 0 && (hh.attributes & HidNpadAttribute_IsConnected)) return hh.buttons;
+    HidNpadFullKeyState fk = {0};
+    if (hidGetNpadStatesFullKey(HidNpadIdType_No1, &fk, 1) > 0 && (fk.attributes & HidNpadAttribute_IsConnected)) return fk.buttons;
     return 0;
 }
+
 
 int main(int argc, char* argv[]) {
     mkdir("sdmc:/config", 0777);
