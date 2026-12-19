@@ -40,7 +40,7 @@ jobs:
             "default_cpu_id": 3,
             "process_category": 0,
             "is_retail": true,
-            "pool_partition": 2,
+            "pool_partition": 0,
             "is_64_bit": true,
             "address_space_type": 3,
             "filesystem_access": {
