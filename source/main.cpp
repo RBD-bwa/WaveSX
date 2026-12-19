@@ -216,7 +216,8 @@ bool openTrackStream(const std::string& path) {
             SDL_UnlockMutex(g_player.mtx);
             return false;
         }
-        mpg123_scan(mh);
+        long rate = 0; int channels = 0, enc = 0;
+        mpg123_getformat(mh, &rate, &channels, &enc);
         off_t len = mpg123_length(mh);
         g_player.mh = mh;
         g_player.isWav = false;
@@ -279,13 +280,13 @@ std::vector<TrackInfo> scanMusicFolder(void) {
     return list;
 }
 
-void saveStateForBg(const std::string& trackPath, int themeIdx, int visMode, int presetIdx) {
+void saveStateForBg(const std::string& trackPath, int themeIdx, int visMode, int presetIdx, int langIdx) {
     mkdir("sdmc:/config", 0777);
     mkdir("sdmc:/config/WaveSX", 0777);
     FILE* f = fopen("sdmc:/config/WaveSX/state.ini", "w");
     if (!f) return;
     SDL_LockMutex(g_player.mtx);
-    fprintf(f, "bg=%d\nplaying=%d\nframe=%zu\nvol=%.2f\nspd=%.2f\nmode=%d\ntheme=%d\nvis=%d\npreset=%d\neq=%.1f,%.1f,%.1f,%.1f,%.1f\npath=%s\n",
+    fprintf(f, "bg=%d\nplaying=%d\nframe=%zu\nvol=%.2f\nspd=%.2f\nmode=%d\ntheme=%d\nvis=%d\npreset=%d\nlang=%d\neq=%.1f,%.1f,%.1f,%.1f,%.1f\npath=%s\n",
         g_player.bgEnabled ? 1 : 0,
         g_player.playing ? 1 : 0,
         g_player.curFrame,
@@ -295,13 +296,14 @@ void saveStateForBg(const std::string& trackPath, int themeIdx, int visMode, int
         themeIdx,
         visMode,
         presetIdx,
+        langIdx,
         g_player.bandGain[0], g_player.bandGain[1], g_player.bandGain[2], g_player.bandGain[3], g_player.bandGain[4],
         trackPath.c_str());
     SDL_UnlockMutex(g_player.mtx);
     fclose(f);
 }
 
-void loadStateOnStart(int& themeIdx, int& visMode, int& presetIdx, std::string& lastPath) {
+void loadStateOnStart(int& themeIdx, int& visMode, int& presetIdx, int& langIdx, std::string& lastPath) {
     FILE* f = fopen("sdmc:/config/WaveSX/state.ini", "r");
     if (!f) return;
     char line[512];
@@ -311,9 +313,10 @@ void loadStateOnStart(int& themeIdx, int& visMode, int& presetIdx, std::string& 
         else if (sscanf(line, "vol=%f", &fv) == 1) g_player.volume = std::max(0.1f, std::min(2.5f, fv));
         else if (sscanf(line, "spd=%f", &fv) == 1) g_player.speed = std::max(0.5f, std::min(2.0f, fv));
         else if (sscanf(line, "mode=%d", &iv) == 1) g_player.playMode = iv % 3;
-        else if (sscanf(line, "theme=%d", &iv) == 1) themeIdx = iv % 5;
+        else if (sscanf(line, "theme=%d", &iv) == 1) themeIdx = iv % 6;
         else if (sscanf(line, "vis=%d", &iv) == 1) visMode = iv % 4;
         else if (sscanf(line, "preset=%d", &iv) == 1) presetIdx = iv % 6;
+        else if (sscanf(line, "lang=%d", &iv) == 1) langIdx = iv % 2;
         else if (sscanf(line, "eq=%f,%f,%f,%f,%f", &eq[0], &eq[1], &eq[2], &eq[3], &eq[4]) == 5) {
             for (int i = 0; i < 5; i++) g_player.bandGain[i] = eq[i];
             updateEqFilters();
@@ -329,17 +332,21 @@ struct Theme {
     SDL_Color bg, panel, card, accent, secondary, text, muted;
 };
 
-static const Theme g_themes[5] = {
+static const Theme g_themes[6] = {
     {"Cyber Cyan",     {11, 14, 20, 255}, {18, 23, 33, 255}, {28, 36, 52, 255}, {0, 220, 255, 255},  {255, 65, 130, 255}, {245, 248, 255, 255}, {130, 145, 170, 255}},
     {"Walkman Orange", {14, 12, 10, 255}, {24, 20, 17, 255}, {38, 31, 26, 255}, {255, 135, 20, 255}, {255, 200, 60, 255}, {252, 246, 240, 255}, {165, 145, 130, 255}},
     {"Emerald Matrix", {8, 16, 12, 255},  {14, 28, 21, 255}, {22, 44, 33, 255}, {30, 240, 130, 255}, {160, 255, 80, 255}, {240, 255, 245, 255}, {120, 165, 140, 255}},
     {"Crimson OLED",   {8, 8, 10, 255},   {20, 18, 22, 255}, {36, 28, 34, 255}, {255, 45, 85, 255},  {255, 150, 170, 255},{255, 250, 252, 255}, {160, 140, 148, 255}},
-    {"Royal Violet",   {15, 11, 24, 255}, {25, 19, 38, 255}, {40, 31, 60, 255}, {185, 95, 255, 255}, {255, 205, 75, 255}, {248, 244, 255, 255}, {150, 138, 175, 255}}
+    {"Royal Violet",   {15, 11, 24, 255}, {25, 19, 38, 255}, {40, 31, 60, 255}, {185, 95, 255, 255}, {255, 205, 75, 255}, {248, 244, 255, 255}, {150, 138, 175, 255}},
+    {"Monochrome B&W", {0, 0, 0, 255},    {16, 16, 16, 255}, {34, 34, 34, 255}, {255, 255, 255, 255},{185, 185, 185, 255},{255, 255, 255, 255}, {135, 135, 135, 255}}
 };
 
 int main(int argc, char* argv[]) {
-    mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/WaveSX", 0777);
-FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/WaveSX", 0777);
+    FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w");
+    if (lf) fclose(lf);
+
     srand((unsigned int)time(NULL));
     mpg123_init();
     SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
@@ -348,9 +355,9 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
     g_player.mtx = SDL_CreateMutex();
     updateEqFilters();
 
-    int themeIdx = 0, visMode = 0, presetIdx = 0;
+    int themeIdx = 0, visMode = 0, presetIdx = 0, langIdx = 0;
     std::string lastPath;
-    loadStateOnStart(themeIdx, visMode, presetIdx, lastPath);
+    loadStateOnStart(themeIdx, visMode, presetIdx, langIdx, lastPath);
 
     SDL_AudioSpec want, have;
     memset(&want, 0, sizeof(want));
@@ -379,10 +386,13 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
     int activeTab = 0;
     int selectedBand = 0;
     int fxCursor = 0;
+    bool zenMode = false; // L + R: только эквалайзер на весь экран
 
-    const char* visNames[4]  = {"Spectrum Bars", "Oscilloscope", "Mirror Wave", "Retro Blocks"};
-    const char* modeNames[3] = {"Next Track", "Loop Track", "Shuffle"};
-    const char* bandNames[5] = {"60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"};
+    const char* visNamesEn[4]  = {"Spectrum Bars", "Oscilloscope", "Mirror Wave", "Retro Blocks"};
+    const char* visNamesRu[4]  = {"Столбики", "Осциллограф", "Зеркало", "Ретро-блоки"};
+    const char* modeNamesEn[3] = {"Next Track", "Loop Track", "Shuffle"};
+    const char* modeNamesRu[3] = {"По очереди", "Повтор трека", "Случайно"};
+    const char* bandNames[5]   = {"60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"};
 
     if (!tracks.empty()) {
         int startIdx = 0;
@@ -402,7 +412,7 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
             trackCursor = idx;
             if (trackCursor < trackScroll) trackScroll = trackCursor;
             if (trackCursor >= trackScroll + 5) trackScroll = trackCursor - 4;
-            saveStateForBg(tracks[currentTrack].path, themeIdx, visMode, presetIdx);
+            saveStateForBg(tracks[currentTrack].path, themeIdx, visMode, presetIdx, langIdx);
         }
     };
 
@@ -422,10 +432,24 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
         SDL_Rect r = {x, y, w, h};
         if (fill) SDL_RenderFillRect(ren, &r); else SDL_RenderDrawRect(ren, &r);
     };
+
     while (appletMainLoop()) {
         padUpdate(&pad);
         u64 kDown = padGetButtonsDown(&pad);
+        u64 kHeld = padGetButtons(&pad);
         if (kDown & HidNpadButton_Plus) break;
+
+        // L + R: скрыть / вернуть весь интерфейс (режим чистого эквалайзера)
+        if (((kHeld & HidNpadButton_L) && (kDown & HidNpadButton_R)) ||
+            ((kHeld & HidNpadButton_R) && (kDown & HidNpadButton_L))) {
+            zenMode = !zenMode;
+        }
+
+        // L3 / R3 (нажатие на стики): мгновенно предыдущий / следующий трек
+        if (!tracks.empty()) {
+            if (kDown & HidNpadButton_StickR) playTrackAt((currentTrack + 1) % (int)tracks.size());
+            if (kDown & HidNpadButton_StickL) playTrackAt((currentTrack + (int)tracks.size() - 1) % (int)tracks.size());
+        }
 
         bool ended = false;
         SDL_LockMutex(g_player.mtx);
@@ -449,8 +473,7 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
 
         if (kDown & HidNpadButton_ZR) activeTab = (activeTab + 1) % 3;
         if (kDown & HidNpadButton_ZL) activeTab = (activeTab + 2) % 3;
-
-        if (kDown & HidNpadButton_Minus) themeIdx = (themeIdx + 1) % 5;
+        if (kDown & HidNpadButton_Minus) themeIdx = (themeIdx + 1) % 6;
         if (kDown & HidNpadButton_Y) visMode = (visMode + 1) % 4;
 
         if (kDown & HidNpadButton_X) {
@@ -465,7 +488,9 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
             SDL_UnlockMutex(g_player.mtx);
         }
 
-        if ((kDown & HidNpadButton_L) || (kDown & HidNpadButton_R)) {
+        // Одиночные L / R (когда не зажата вторая кнопка): перемотка на 5 секунд
+        if (((kDown & HidNpadButton_L) && !(kHeld & HidNpadButton_R)) ||
+            ((kDown & HidNpadButton_R) && !(kHeld & HidNpadButton_L))) {
             SDL_LockMutex(g_player.mtx);
             long delta = (kDown & HidNpadButton_R) ? (OUT_RATE * 5) : (-OUT_RATE * 5);
             if (g_player.isWav) {
@@ -489,49 +514,52 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
             if (rStick.x < -8000) g_player.speed  = std::max(0.5f, g_player.speed - 0.01f);
             SDL_UnlockMutex(g_player.mtx);
         }
-
-        if (activeTab == 0 && !tracks.empty()) {
-            if (kDown & HidNpadButton_Down && trackCursor + 1 < (int)tracks.size()) {
-                trackCursor++;
-                if (trackCursor >= trackScroll + 5) trackScroll++;
-            }
-            if (kDown & HidNpadButton_Up && trackCursor > 0) {
-                trackCursor--;
-                if (trackCursor < trackScroll) trackScroll--;
-            }
-            if (kDown & HidNpadButton_A) playTrackAt(trackCursor);
-        } else if (activeTab == 1) {
-            if (kDown & HidNpadButton_Right) selectedBand = (selectedBand + 1) % 5;
-            if (kDown & HidNpadButton_Left)  selectedBand = (selectedBand + 4) % 5;
-            if ((kDown & HidNpadButton_Up) || (kDown & HidNpadButton_Down)) {
-                presetIdx = 5;
-                SDL_LockMutex(g_player.mtx);
-                float step = (kDown & HidNpadButton_Up) ? 1.5f : -1.5f;
-                g_player.bandGain[selectedBand] = std::max(-12.0f, std::min(12.0f, g_player.bandGain[selectedBand] + step));
-                updateEqFilters();
-                SDL_UnlockMutex(g_player.mtx);
-            }
-            if (kDown & HidNpadButton_A) {
-                presetIdx = (presetIdx + 1) % 5;
-                SDL_LockMutex(g_player.mtx);
-                for (int i = 0; i < 5; i++) g_player.bandGain[i] = g_presets[presetIdx].gains[i];
-                updateEqFilters();
-                SDL_UnlockMutex(g_player.mtx);
-            }
-        } else if (activeTab == 2) {
-            if (kDown & HidNpadButton_Down) fxCursor = (fxCursor + 1) % 5;
-            if (kDown & HidNpadButton_Up)   fxCursor = (fxCursor + 4) % 5;
-            if ((kDown & HidNpadButton_A) || (kDown & HidNpadButton_Right) || (kDown & HidNpadButton_Left)) {
-                int dir = (kDown & HidNpadButton_Left) ? -1 : 1;
-                SDL_LockMutex(g_player.mtx);
-                if (fxCursor == 0) g_player.playMode = (g_player.playMode + 3 + dir) % 3;
-                else if (fxCursor == 1) g_player.speed = std::max(0.5f, std::min(2.0f, g_player.speed + dir * 0.05f));
-                else if (fxCursor == 2) g_player.volume = std::max(0.1f, std::min(2.5f, g_player.volume + dir * 0.10f));
-                else if (fxCursor == 3) themeIdx = (themeIdx + 5 + dir) % 5;
-                else if (fxCursor == 4) g_player.bgEnabled = !g_player.bgEnabled;
-                SDL_UnlockMutex(g_player.mtx);
+        if (!zenMode) {
+            if (activeTab == 0 && !tracks.empty()) {
+                if (kDown & HidNpadButton_Down && trackCursor + 1 < (int)tracks.size()) {
+                    trackCursor++;
+                    if (trackCursor >= trackScroll + 5) trackScroll++;
+                }
+                if (kDown & HidNpadButton_Up && trackCursor > 0) {
+                    trackCursor--;
+                    if (trackCursor < trackScroll) trackScroll--;
+                }
+                if (kDown & HidNpadButton_A) playTrackAt(trackCursor);
+            } else if (activeTab == 1) {
+                if (kDown & HidNpadButton_Right) selectedBand = (selectedBand + 1) % 5;
+                if (kDown & HidNpadButton_Left)  selectedBand = (selectedBand + 4) % 5;
+                if ((kDown & HidNpadButton_Up) || (kDown & HidNpadButton_Down)) {
+                    presetIdx = 5;
+                    SDL_LockMutex(g_player.mtx);
+                    float step = (kDown & HidNpadButton_Up) ? 1.5f : -1.5f;
+                    g_player.bandGain[selectedBand] = std::max(-12.0f, std::min(12.0f, g_player.bandGain[selectedBand] + step));
+                    updateEqFilters();
+                    SDL_UnlockMutex(g_player.mtx);
+                }
+                if (kDown & HidNpadButton_A) {
+                    presetIdx = (presetIdx + 1) % 5;
+                    SDL_LockMutex(g_player.mtx);
+                    for (int i = 0; i < 5; i++) g_player.bandGain[i] = g_presets[presetIdx].gains[i];
+                    updateEqFilters();
+                    SDL_UnlockMutex(g_player.mtx);
+                }
+            } else if (activeTab == 2) {
+                if (kDown & HidNpadButton_Down) fxCursor = (fxCursor + 1) % 6;
+                if (kDown & HidNpadButton_Up)   fxCursor = (fxCursor + 5) % 6;
+                if ((kDown & HidNpadButton_A) || (kDown & HidNpadButton_Right) || (kDown & HidNpadButton_Left)) {
+                    int dir = (kDown & HidNpadButton_Left) ? -1 : 1;
+                    SDL_LockMutex(g_player.mtx);
+                    if (fxCursor == 0) g_player.playMode = (g_player.playMode + 3 + dir) % 3;
+                    else if (fxCursor == 1) g_player.speed = std::max(0.5f, std::min(2.0f, g_player.speed + dir * 0.05f));
+                    else if (fxCursor == 2) g_player.volume = std::max(0.1f, std::min(2.5f, g_player.volume + dir * 0.10f));
+                    else if (fxCursor == 3) themeIdx = (themeIdx + 6 + dir) % 6;
+                    else if (fxCursor == 4) g_player.bgEnabled = !g_player.bgEnabled;
+                    else if (fxCursor == 5) langIdx = 1 - langIdx;
+                    SDL_UnlockMutex(g_player.mtx);
+                }
             }
         }
+
         const Theme& T = g_themes[themeIdx];
         drawRect(0, 0, SCREEN_W, SCREEN_H, T.bg);
 
@@ -549,12 +577,50 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
         memcpy(gains, g_player.bandGain, sizeof(gains));
         SDL_UnlockMutex(g_player.mtx);
 
+        // Полноэкранный режим чистого эквалайзера (L + R)
+        if (zenMode) {
+            if (visMode == 0) {
+                int barW = 1200 / SPECTRUM_BARS;
+                for (int b = 0; b < SPECTRUM_BARS; b++) {
+                    int h = (int)(spec[b] * 560.0f);
+                    drawRect(40 + b * barW, 650 - h, barW - 8, h, (b < 8) ? T.secondary : T.accent);
+                }
+            } else if (visMode == 1) {
+                SDL_SetRenderDrawColor(ren, T.accent.r, T.accent.g, T.accent.b, 255);
+                for (int i = 0; i < 127; i++) {
+                    int x1 = 40 + (i * 1200) / 127, y1 = 350 - (int)(wave[i] * 260.0f);
+                    int x2 = 40 + ((i + 1) * 1200) / 127, y2 = 350 - (int)(wave[i + 1] * 260.0f);
+                    SDL_RenderDrawLine(ren, x1, y1, x2, y2);
+                }
+            } else if (visMode == 2) {
+                int barW = 1200 / SPECTRUM_BARS;
+                for (int b = 0; b < SPECTRUM_BARS; b++) {
+                    int h = (int)(spec[b] * 270.0f);
+                    drawRect(40 + b * barW, 350 - h, barW - 8, h * 2, (b % 2 == 0) ? T.accent : T.secondary);
+                }
+            } else {
+                int barW = 1200 / SPECTRUM_BARS;
+                for (int b = 0; b < SPECTRUM_BARS; b++) {
+                    int blocks = (int)(spec[b] * 28.0f);
+                    for (int k = 0; k < blocks; k++) {
+                        drawRect(40 + b * barW, 650 - k * 21, barW - 10, 15, (k > 20) ? T.secondary : T.accent);
+                    }
+                }
+            }
+            std::string zTitle = (currentTrack >= 0 && currentTrack < (int)tracks.size()) ? tracks[currentTrack].name : "WaveSX";
+            drawText(fontTiny, zTitle.c_str(), 640, 678, T.muted, true);
+            SDL_RenderPresent(ren);
+            continue;
+        }
         drawRect(30, 18, 1220, 225, T.panel);
         drawRect(30, 18, 1220, 225, T.card, false);
         drawText(fontTiny, "WAVESX // BY P747", 50, 28, T.muted);
-        char topBadges[128];
-        snprintf(topBadges, sizeof(topBadges), "THEME: %s [-]   |   VIS: %s [Y]   |   MODE: %s [X]", T.name, visNames[visMode], modeNames[curMode]);
-        drawText(fontTiny, topBadges, 620, 28, T.accent);
+        char topBadges[160];
+        snprintf(topBadges, sizeof(topBadges), "%s: %s [-]  |  %s: %s [Y]  |  %s [X]  |  [L+R] Zen",
+            langIdx ? "ТЕМА" : "THEME", T.name,
+            langIdx ? "ВИД" : "VIS", langIdx ? visNamesRu[visMode] : visNamesEn[visMode],
+            langIdx ? modeNamesRu[curMode] : modeNamesEn[curMode]);
+        drawText(fontTiny, topBadges, 420, 28, T.accent);
 
         if (visMode == 0) {
             int barW = 1160 / SPECTRUM_BARS;
@@ -586,15 +652,20 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
         }
 
         drawRect(30, 254, 1220, 108, T.panel);
-        std::string nowTitle = (currentTrack >= 0 && currentTrack < (int)tracks.size()) ? tracks[currentTrack].name : "No tracks in sdmc:/music/";
+        std::string nowTitle = (currentTrack >= 0 && currentTrack < (int)tracks.size())
+            ? tracks[currentTrack].name
+            : (langIdx ? "Нет треков в папке sdmc:/music/" : "No tracks in sdmc:/music/");
         if (nowTitle.size() > 64) nowTitle = nowTitle.substr(0, 64) + "...";
         drawText(fontHero, nowTitle.c_str(), 640, 264, T.text, true);
 
         int curSec = (int)(curF / OUT_RATE), totSec = (int)(totF / OUT_RATE);
-        char statLine[160];
-        snprintf(statLine, sizeof(statLine), "%s   |   %02d:%02d / %02d:%02d   |   VOL: %d%%   |   SPEED: %.2fx   |   BG: %s",
-            isPlaying ? "PLAYING" : "PAUSED", curSec / 60, curSec % 60, totSec / 60, totSec % 60,
-            (int)(curVol * 100.0f), curSpd, bgOn ? "ON" : "OFF");
+        char statLine[180];
+        snprintf(statLine, sizeof(statLine), "%s  |  %02d:%02d / %02d:%02d  |  %s: %d%%  |  %s: %.2fx  |  BG: %s",
+            isPlaying ? (langIdx ? "ИГРАЕТ" : "PLAYING") : (langIdx ? "ПАУЗА" : "PAUSED"),
+            curSec / 60, curSec % 60, totSec / 60, totSec % 60,
+            langIdx ? "ЗВУК" : "VOL", (int)(curVol * 100.0f),
+            langIdx ? "СКОРОСТЬ" : "SPEED", curSpd,
+            bgOn ? "ON" : "OFF");
         drawText(fontTiny, statLine, 640, 302, T.accent, true);
 
         drawRect(70, 332, 1140, 14, T.card);
@@ -604,7 +675,11 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
             drawRect(70, 332, fillW, 14, T.secondary);
         }
 
-        const char* tabTitles[3] = {"[ZL/ZR]  1. PLAYLIST", "2. 5-BAND EQUALIZER", "3. FX & BACKGROUND"};
+        const char* tabTitles[3] = {
+            langIdx ? "[ZL/ZR]  1. ПЛЕЙЛИСТ" : "[ZL/ZR]  1. PLAYLIST",
+            langIdx ? "2. ЭКВАЛАЙЗЕР (5 ПОЛОС)" : "2. 5-BAND EQUALIZER",
+            langIdx ? "3. ЭФФЕКТЫ И ФОН" : "3. FX & BACKGROUND"
+        };
         for (int t = 0; t < 3; t++) {
             int tx = 30 + t * 410;
             bool sel = (activeTab == t);
@@ -612,10 +687,10 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
             drawText(fontTiny, tabTitles[t], tx + 200, 384, sel ? T.bg : T.muted, true);
         }
 
-        drawRect(30, 416, 1220, 256, T.panel);
+        drawRect(30, 416, 1220, 260, T.panel);
         if (activeTab == 0) {
             if (tracks.empty()) {
-                drawText(fontMed, "Put .mp3 or .wav files into sdmc:/music/ and restart WaveSX", 640, 520, T.muted, true);
+                drawText(fontMed, langIdx ? "Закиньте .mp3 или .wav в sdmc:/music/ и перезапустите WaveSX" : "Put .mp3 or .wav files into sdmc:/music/ and restart WaveSX", 640, 520, T.muted, true);
             } else {
                 for (int i = trackScroll, shown = 0; i < (int)tracks.size() && shown < 5; i++, shown++) {
                     int y = 428 + shown * 46;
@@ -628,8 +703,8 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
                 }
             }
         } else if (activeTab == 1) {
-            char eqHdr[128];
-            snprintf(eqHdr, sizeof(eqHdr), "PRESET: %s (Press [A] to cycle presets, Left/Right select band, Up/Down adjust dB)", g_presets[presetIdx].name);
+            char eqHdr[160];
+            snprintf(eqHdr, sizeof(eqHdr), langIdx ? "ПРЕСЕТ: %s ([A] сменить пресет, Влево/Вправо выбор полосы, Вверх/Вниз дБ)" : "PRESET: %s (Press [A] to cycle presets, Left/Right select band, Up/Down dB)", g_presets[presetIdx].name);
             drawText(fontTiny, eqHdr, 640, 428, T.accent, true);
             for (int b = 0; b < 5; b++) {
                 int bx = 160 + b * 225, by = 466;
@@ -643,36 +718,41 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
                 drawText(fontTiny, bandNames[b], bx + 28, by + 178, bSel ? T.accent : T.muted, true);
             }
         } else {
-            const char* fxLabels[5] = {
-                "Playback Mode (Next / Loop Track / Shuffle)",
-                "Playback Speed (0.50x - 2.00x)",
-                "Master Gain / Volume Boost (up to 250%)",
-                "UI Color Theme",
-                "Keep Playing in Background on Exit (WaveSX BG)"
+            const char* fxLabels[6] = {
+                langIdx ? "Режим (По очереди / Повтор / Случайно)" : "Playback Mode (Next / Loop Track / Shuffle)",
+                langIdx ? "Скорость воспроизведения (0.50x - 2.00x)" : "Playback Speed (0.50x - 2.00x)",
+                langIdx ? "Усиление громкости (до 250%)" : "Master Volume Boost (up to 250%)",
+                langIdx ? "Цветовая тема оформления" : "UI Color Theme",
+                langIdx ? "Фоновый модуль при выходе (WaveSX BG)" : "Keep Playing in Background (WaveSX BG)",
+                langIdx ? "Язык интерфейса (Русский / English)" : "Interface Language (English / Русский)"
             };
-            char fxVals[5][64];
-            snprintf(fxVals[0], 64, "%s", modeNames[curMode]);
+            char fxVals[6][64];
+            snprintf(fxVals[0], 64, "%s", langIdx ? modeNamesRu[curMode] : modeNamesEn[curMode]);
             snprintf(fxVals[1], 64, "%.2fx", curSpd);
             snprintf(fxVals[2], 64, "%d%%", (int)(curVol * 100.0f));
             snprintf(fxVals[3], 64, "%s", T.name);
-            snprintf(fxVals[4], 64, "%s", bgOn ? "ENABLED (ON)" : "DISABLED (OFF)");
+            snprintf(fxVals[4], 64, "%s", bgOn ? "ON" : "OFF");
+            snprintf(fxVals[5], 64, "%s", langIdx ? "РУССКИЙ" : "ENGLISH");
 
-            for (int k = 0; k < 5; k++) {
-                int y = 428 + k * 46;
+            for (int k = 0; k < 6; k++) {
+                int y = 424 + k * 41;
                 bool sel = (fxCursor == k);
-                drawRect(50, y, 1180, 40, sel ? T.card : T.bg);
-                if (sel) drawRect(50, y, 1180, 40, T.accent, false);
-                drawText(fontMed, fxLabels[k], 75, y + 9, T.text);
-                drawText(fontMed, fxVals[k], 1020, y + 9, sel ? T.secondary : T.accent);
+                drawRect(50, y, 1180, 36, sel ? T.card : T.bg);
+                if (sel) drawRect(50, y, 1180, 36, T.accent, false);
+                drawText(fontMed, fxLabels[k], 75, y + 6, T.text);
+                drawText(fontMed, fxVals[k], 1030, y + 6, sel ? T.secondary : T.accent);
             }
         }
 
-        drawText(fontTiny, "[A] Select/Toggle   [B] Pause   [L/R] Seek 5s   [X] Loop/Shuffle   [Y] Visualizer   [-] Theme   [R-Stick] Vol/Speed   [+] Exit", 640, 686, T.muted, true);
+        drawText(fontTiny,
+            langIdx ? "[A] Выбор  [B] Пауза  [L3/R3] Пред/След трек  [L/R] Мотать 5с  [L+R] Только спектр  [-] Тема  [+] Выход"
+                    : "[A] Select  [B] Pause  [L3/R3] Prev/Next Track  [L/R] Seek 5s  [L+R] Pure EQ  [-] Theme  [+] Exit",
+            640, 688, T.muted, true);
         SDL_RenderPresent(ren);
     }
 
     if (!tracks.empty() && currentTrack >= 0) {
-        saveStateForBg(tracks[currentTrack].path, themeIdx, visMode, presetIdx);
+        saveStateForBg(tracks[currentTrack].path, themeIdx, visMode, presetIdx, langIdx);
     }
     SDL_CloseAudioDevice(audioDev);
     SDL_LockMutex(g_player.mtx);
@@ -683,5 +763,5 @@ FILE* lf = fopen("sdmc:/config/WaveSX/active.lock", "w"); if (lf) fclose(lf);
     SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
     mpg123_exit();
     remove("sdmc:/config/WaveSX/active.lock");
-    return 0; 
+    return 0;
 }
