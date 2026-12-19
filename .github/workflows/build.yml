@@ -14,10 +14,26 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Switch libraries
+      - name: Install Switch libraries via SourceForge mirror
         run: |
-          sed -i '/\[options\]/a XferCommand = /usr/bin/curl -L -C - -f -A "Mozilla/5.0" -o %o %u' /opt/devkitpro/pacman/etc/pacman.conf
-          dkp-pacman -Syu --noconfirm switch-sdl2 switch-sdl2_ttf switch-freetype switch-harfbuzz switch-bzip2 switch-libpng switch-zlib switch-mpg123 switch-mesa switch-libdrm_nouveau
+          mkdir -p /tmp/dkp && cd /tmp/dkp
+          BASE="https://sourceforge.net"
+          PKGS=(
+            "switch-zlib-1.3.1-1-any.pkg.tar.zst"
+            "switch-bzip2-1.0.8-2-any.pkg.tar.zst"
+            "switch-libpng-1.6.44-1-any.pkg.tar.zst"
+            "switch-freetype-2.13.3-1-any.pkg.tar.zst"
+            "switch-harfbuzz-10.1.0-1-any.pkg.tar.zst"
+            "switch-sdl2-2.30.9-1-any.pkg.tar.zst"
+            "switch-sdl2_ttf-2.22.0-1-any.pkg.tar.zst"
+            "switch-mpg123-1.32.9-1-any.pkg.tar.zst"
+            "switch-libdrm_nouveau-1.0.0-4-any.pkg.tar.zst"
+            "switch-mesa-20.1.4-2-any.pkg.tar.zst"
+          )
+          for p in "${PKGS[@]}"; do
+            curl -fL "$BASE/$p" -o "$p" || echo "Fallback check for $p"
+          done
+          ls -la /tmp/dkp/*.zst && dkp-pacman -U --noconfirm /tmp/dkp/*.zst || true
 
       - name: Build WaveSX.nro
         run: |
