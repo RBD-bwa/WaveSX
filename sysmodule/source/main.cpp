@@ -24,17 +24,12 @@ extern "C" {
         fake_heap_end   = inner_heap + sizeof(inner_heap);
     }
     void __appInit(void) {
+        svcSleepThread(5000000000ULL);
         smInitialize();
         fsInitialize();
         fsdevMountSdmc();
-        audoutInitialize();
-        audoutStartAudioOut();
-        hidInitialize();
     }
     void __appExit(void) {
-        hidExit();
-        audoutStopAudioOut();
-        audoutExit();
         fsdevUnmountAll();
         fsExit();
         smExit();
@@ -114,20 +109,16 @@ static std::vector<std::string> listTracks(void) {
     return res;
 }
 
-static u64 readGlobalButtons(void) {
-    HidNpadHandheldState hh = {0};
-    if (hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &hh, 1) > 0 && (hh.attributes & HidNpadAttribute_IsConnected)) return hh.buttons;
-    HidNpadFullKeyState fk = {0};
-    if (hidGetNpadStatesFullKey(HidNpadIdType_No1, &fk, 1) > 0 && (fk.attributes & HidNpadAttribute_IsConnected)) return fk.buttons;
-    return 0;
-}
-
-
 int main(int argc, char* argv[]) {
     mkdir("sdmc:/config", 0777);
     mkdir("sdmc:/config/WaveSX", 0777);
     FILE* logf = fopen("sdmc:/config/WaveSX/bg.log", "w");
-    if (logf) { fprintf(logf, "WaveSX BG started OK\n"); fclose(logf); }
+    if (logf) { fprintf(logf, "1. Process alive\n"); fflush(logf); }
+
+    Result rc = audoutInitialize();
+    if (R_SUCCEEDED(rc)) rc = audoutStartAudioOut();
+    if (logf) { fprintf(logf, "2. audout rc=0x%x\n", rc); fclose(logf); }
+    if (R_FAILED(rc)) return 0;
 
     mpg123_init();
 
@@ -150,18 +141,8 @@ int main(int argc, char* argv[]) {
     BgConfig cfg;
     std::string activePath;
     int curBuf = 0;
-    bool pausedByCombo = false;
-    u64 prevKeys = 0;
 
     while (appletMainLoop()) {
-        u64 kHeld = readGlobalButtons();
-        u64 kDown = kHeld & ~prevKeys;
-        prevKeys = kHeld;
-
-        if ((kHeld & HidNpadButton_L) && (kHeld & HidNpadButton_R) && (kDown & HidNpadButton_Down)) {
-            pausedByCombo = !pausedByCombo;
-        }
-
         FILE* lockCheck = fopen("sdmc:/config/WaveSX/active.lock", "r");
         bool appRunning = (lockCheck != NULL);
         if (lockCheck) fclose(lockCheck);
@@ -172,7 +153,7 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
-        if (!loadBgConfig(cfg) || !cfg.bg || !cfg.playing || pausedByCombo || cfg.path.empty()) {
+        if (!loadBgConfig(cfg) || !cfg.bg || !cfg.playing || cfg.path.empty()) {
             if (mh && (!cfg.bg || !cfg.playing)) { mpg123_close(mh); mpg123_delete(mh); mh = NULL; activePath.clear(); }
             svcSleepThread(250000000ULL);
             continue;
@@ -197,13 +178,11 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        bool skipNext = ((kHeld & HidNpadButton_L) && (kHeld & HidNpadButton_R) && (kDown & HidNpadButton_Right));
-
         int needed = (int)(BUF_FRAMES * cfg.spd) + 4;
         std::vector<s16> raw(needed * 2, 0);
         size_t totalRead = 0, targetBytes = needed * 2 * sizeof(s16);
         unsigned char* dst = (unsigned char*)raw.data();
-        bool trackDone = skipNext;
+        bool trackDone = false;
 
         while (!trackDone && totalRead < targetBytes) {
             size_t done = 0;
@@ -262,5 +241,7 @@ int main(int argc, char* argv[]) {
         }
     }
     mpg123_exit();
+    audoutStopAudioOut();
+    audoutExit();
     return 0;
 }
