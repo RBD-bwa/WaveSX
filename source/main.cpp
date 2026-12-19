@@ -76,7 +76,7 @@ struct StreamPlayer {
     bool trackEnded = false;
     float volume = 1.65f;
     float speed = 1.0f;
-    int playMode = 0;     // 0 = Next, 1 = Loop Track, 2 = Shuffle
+    int playMode = 0;
     bool bgEnabled = true;
 
     float bandGain[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
@@ -327,6 +327,7 @@ void loadStateOnStart(int& themeIdx, int& visMode, int& presetIdx, int& langIdx,
     }
     fclose(f);
 }
+
 struct Theme {
     const char* name;
     SDL_Color bg, panel, card, accent, secondary, text, muted;
@@ -340,7 +341,6 @@ static const Theme g_themes[6] = {
     {"Royal Violet",   {15, 11, 24, 255}, {25, 19, 38, 255}, {40, 31, 60, 255}, {185, 95, 255, 255}, {255, 205, 75, 255}, {248, 244, 255, 255}, {150, 138, 175, 255}},
     {"Monochrome B&W", {0, 0, 0, 255},    {16, 16, 16, 255}, {34, 34, 34, 255}, {255, 255, 255, 255},{185, 185, 185, 255},{255, 255, 255, 255}, {135, 135, 135, 255}}
 };
-
 int main(int argc, char* argv[]) {
     mkdir("sdmc:/config", 0777);
     mkdir("sdmc:/config/WaveSX", 0777);
@@ -355,7 +355,7 @@ int main(int argc, char* argv[]) {
     g_player.mtx = SDL_CreateMutex();
     updateEqFilters();
 
-    int themeIdx = 0, visMode = 0, presetIdx = 0, langIdx = 0;
+    int themeIdx = 0, visMode = 0, presetIdx = 0, langIdx = 1;
     std::string lastPath;
     loadStateOnStart(themeIdx, visMode, presetIdx, langIdx, lastPath);
 
@@ -386,7 +386,7 @@ int main(int argc, char* argv[]) {
     int activeTab = 0;
     int selectedBand = 0;
     int fxCursor = 0;
-    bool zenMode = false; // L + R: только эквалайзер на весь экран
+    bool zenMode = false;
 
     const char* visNamesEn[4]  = {"Spectrum Bars", "Oscilloscope", "Mirror Wave", "Retro Blocks"};
     const char* visNamesRu[4]  = {"Столбики", "Осциллограф", "Зеркало", "Ретро-блоки"};
@@ -439,13 +439,11 @@ int main(int argc, char* argv[]) {
         u64 kHeld = padGetButtons(&pad);
         if (kDown & HidNpadButton_Plus) break;
 
-        // L + R: скрыть / вернуть весь интерфейс (режим чистого эквалайзера)
-        if (((kHeld & HidNpadButton_L) && (kDown & HidNpadButton_R)) ||
-            ((kHeld & HidNpadButton_R) && (kDown & HidNpadButton_L))) {
+        if (((kHeld & HidNpadButton_ZL) && (kDown & HidNpadButton_ZR)) ||
+            ((kHeld & HidNpadButton_ZR) && (kDown & HidNpadButton_ZL))) {
             zenMode = !zenMode;
         }
 
-        // L3 / R3 (нажатие на стики): мгновенно предыдущий / следующий трек
         if (!tracks.empty()) {
             if (kDown & HidNpadButton_StickR) playTrackAt((currentTrack + 1) % (int)tracks.size());
             if (kDown & HidNpadButton_StickL) playTrackAt((currentTrack + (int)tracks.size() - 1) % (int)tracks.size());
@@ -471,8 +469,8 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        if (kDown & HidNpadButton_ZR) activeTab = (activeTab + 1) % 3;
-        if (kDown & HidNpadButton_ZL) activeTab = (activeTab + 2) % 3;
+        if ((kDown & HidNpadButton_ZR) && !(kHeld & HidNpadButton_ZL)) activeTab = (activeTab + 1) % 3;
+        if ((kDown & HidNpadButton_ZL) && !(kHeld & HidNpadButton_ZR)) activeTab = (activeTab + 2) % 3;
         if (kDown & HidNpadButton_Minus) themeIdx = (themeIdx + 1) % 6;
         if (kDown & HidNpadButton_Y) visMode = (visMode + 1) % 4;
 
@@ -488,9 +486,7 @@ int main(int argc, char* argv[]) {
             SDL_UnlockMutex(g_player.mtx);
         }
 
-        // Одиночные L / R (когда не зажата вторая кнопка): перемотка на 5 секунд
-        if (((kDown & HidNpadButton_L) && !(kHeld & HidNpadButton_R)) ||
-            ((kDown & HidNpadButton_R) && !(kHeld & HidNpadButton_L))) {
+        if ((kDown & HidNpadButton_L) || (kDown & HidNpadButton_R)) {
             SDL_LockMutex(g_player.mtx);
             long delta = (kDown & HidNpadButton_R) ? (OUT_RATE * 5) : (-OUT_RATE * 5);
             if (g_player.isWav) {
@@ -577,17 +573,30 @@ int main(int argc, char* argv[]) {
         memcpy(gains, g_player.bandGain, sizeof(gains));
         SDL_UnlockMutex(g_player.mtx);
 
-        // Полноэкранный режим чистого эквалайзера (L + R)
+        auto getBarColor = [&](int b, int totalBars, int levelPct) -> SDL_Color {
+            if (themeIdx == 5) {
+                Uint8 v = (Uint8)(140 + (levelPct * 115) / 100);
+                return {v, v, v, 255};
+            }
+            float t = (float)b / (float)(totalBars - 1);
+            Uint8 r = (Uint8)(127.5f * (1.0f + sinf(t * 5.2f + themeIdx * 1.1f)));
+            Uint8 g = (Uint8)(127.5f * (1.0f + sinf(t * 5.2f + 2.09f + themeIdx * 1.1f)));
+            Uint8 bl = (Uint8)(127.5f * (1.0f + sinf(t * 5.2f + 4.18f + themeIdx * 1.1f)));
+            if (levelPct > 75) { r = (Uint8)std::min(255, r + 55); g = (Uint8)std::min(255, g + 55); bl = (Uint8)std::min(255, bl + 55); }
+            return {r, g, bl, 255};
+        };
+
         if (zenMode) {
             if (visMode == 0) {
                 int barW = 1200 / SPECTRUM_BARS;
                 for (int b = 0; b < SPECTRUM_BARS; b++) {
                     int h = (int)(spec[b] * 560.0f);
-                    drawRect(40 + b * barW, 650 - h, barW - 8, h, (b < 8) ? T.secondary : T.accent);
+                    drawRect(40 + b * barW, 650 - h, barW - 8, h, getBarColor(b, SPECTRUM_BARS, (int)(spec[b] * 100.0f)));
                 }
             } else if (visMode == 1) {
-                SDL_SetRenderDrawColor(ren, T.accent.r, T.accent.g, T.accent.b, 255);
                 for (int i = 0; i < 127; i++) {
+                    SDL_Color lc = getBarColor(i / 4, SPECTRUM_BARS, 85);
+                    SDL_SetRenderDrawColor(ren, lc.r, lc.g, lc.b, 255);
                     int x1 = 40 + (i * 1200) / 127, y1 = 350 - (int)(wave[i] * 260.0f);
                     int x2 = 40 + ((i + 1) * 1200) / 127, y2 = 350 - (int)(wave[i + 1] * 260.0f);
                     SDL_RenderDrawLine(ren, x1, y1, x2, y2);
@@ -596,14 +605,14 @@ int main(int argc, char* argv[]) {
                 int barW = 1200 / SPECTRUM_BARS;
                 for (int b = 0; b < SPECTRUM_BARS; b++) {
                     int h = (int)(spec[b] * 270.0f);
-                    drawRect(40 + b * barW, 350 - h, barW - 8, h * 2, (b % 2 == 0) ? T.accent : T.secondary);
+                    drawRect(40 + b * barW, 350 - h, barW - 8, h * 2, getBarColor(b, SPECTRUM_BARS, (int)(spec[b] * 100.0f)));
                 }
             } else {
                 int barW = 1200 / SPECTRUM_BARS;
                 for (int b = 0; b < SPECTRUM_BARS; b++) {
                     int blocks = (int)(spec[b] * 28.0f);
                     for (int k = 0; k < blocks; k++) {
-                        drawRect(40 + b * barW, 650 - k * 21, barW - 10, 15, (k > 20) ? T.secondary : T.accent);
+                        drawRect(40 + b * barW, 650 - k * 21, barW - 10, 15, getBarColor(b, SPECTRUM_BARS, (k * 100) / 28));
                     }
                 }
             }
@@ -616,21 +625,22 @@ int main(int argc, char* argv[]) {
         drawRect(30, 18, 1220, 225, T.card, false);
         drawText(fontTiny, "WAVESX // BY P747", 50, 28, T.muted);
         char topBadges[160];
-        snprintf(topBadges, sizeof(topBadges), "%s: %s [-]  |  %s: %s [Y]  |  %s [X]  |  [L+R] Zen",
+        snprintf(topBadges, sizeof(topBadges), "%s: %s [-]  |  %s: %s [Y]  |  %s [X]  |  [ZL+ZR] Zen",
             langIdx ? "ТЕМА" : "THEME", T.name,
             langIdx ? "ВИД" : "VIS", langIdx ? visNamesRu[visMode] : visNamesEn[visMode],
             langIdx ? modeNamesRu[curMode] : modeNamesEn[curMode]);
-        drawText(fontTiny, topBadges, 420, 28, T.accent);
+        drawText(fontTiny, topBadges, 390, 28, T.accent);
 
         if (visMode == 0) {
             int barW = 1160 / SPECTRUM_BARS;
             for (int b = 0; b < SPECTRUM_BARS; b++) {
                 int h = (int)(spec[b] * 165.0f);
-                drawRect(60 + b * barW, 232 - h, barW - 6, h, (b < 8) ? T.secondary : T.accent);
+                drawRect(60 + b * barW, 232 - h, barW - 6, h, getBarColor(b, SPECTRUM_BARS, (int)(spec[b] * 100.0f)));
             }
         } else if (visMode == 1) {
-            SDL_SetRenderDrawColor(ren, T.accent.r, T.accent.g, T.accent.b, 255);
             for (int i = 0; i < 127; i++) {
+                SDL_Color lc = getBarColor(i / 4, SPECTRUM_BARS, 85);
+                SDL_SetRenderDrawColor(ren, lc.r, lc.g, lc.b, 255);
                 int x1 = 55 + (i * 1170) / 127, y1 = 142 - (int)(wave[i] * 78.0f);
                 int x2 = 55 + ((i + 1) * 1170) / 127, y2 = 142 - (int)(wave[i + 1] * 78.0f);
                 SDL_RenderDrawLine(ren, x1, y1, x2, y2);
@@ -639,14 +649,14 @@ int main(int argc, char* argv[]) {
             int barW = 1160 / SPECTRUM_BARS;
             for (int b = 0; b < SPECTRUM_BARS; b++) {
                 int h = (int)(spec[b] * 82.0f);
-                drawRect(60 + b * barW, 142 - h, barW - 6, h * 2, (b % 2 == 0) ? T.accent : T.secondary);
+                drawRect(60 + b * barW, 142 - h, barW - 6, h * 2, getBarColor(b, SPECTRUM_BARS, (int)(spec[b] * 100.0f)));
             }
         } else {
             int barW = 1160 / SPECTRUM_BARS;
             for (int b = 0; b < SPECTRUM_BARS; b++) {
                 int blocks = (int)(spec[b] * 12.0f);
                 for (int k = 0; k < blocks; k++) {
-                    drawRect(60 + b * barW, 232 - k * 14, barW - 8, 10, (k > 8) ? T.secondary : T.accent);
+                    drawRect(60 + b * barW, 232 - k * 14, barW - 8, 10, getBarColor(b, SPECTRUM_BARS, (k * 100) / 12));
                 }
             }
         }
@@ -745,8 +755,8 @@ int main(int argc, char* argv[]) {
         }
 
         drawText(fontTiny,
-            langIdx ? "[A] Выбор  [B] Пауза  [L3/R3] Пред/След трек  [L/R] Мотать 5с  [L+R] Только спектр  [-] Тема  [+] Выход"
-                    : "[A] Select  [B] Pause  [L3/R3] Prev/Next Track  [L/R] Seek 5s  [L+R] Pure EQ  [-] Theme  [+] Exit",
+            langIdx ? "[A] Выбор  [B] Пауза  [L3/R3] Пред/След трек  [L/R] Мотать 5с  [ZL+ZR] Только спектр  [-] Тема  [+] Выход"
+                    : "[A] Select  [B] Pause  [L3/R3] Prev/Next Track  [L/R] Seek 5s  [ZL+ZR] Pure EQ  [-] Theme  [+] Exit",
             640, 688, T.muted, true);
         SDL_RenderPresent(ren);
     }
