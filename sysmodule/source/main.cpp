@@ -114,11 +114,20 @@ static std::vector<std::string> listTracks(void) {
     return res;
 }
 
+static u64 readGlobalButtons(void) {
+    HidNpadCommonState st = {0};
+    if (hidGetNpadStatesCommon(HidNpadIdType_Handheld, &st, 1) > 0 && (st.attributes & HidNpadAttribute_IsConnected)) return st.buttons;
+    if (hidGetNpadStatesCommon(HidNpadIdType_No1, &st, 1) > 0 && (st.attributes & HidNpadAttribute_IsConnected)) return st.buttons;
+    return 0;
+}
+
 int main(int argc, char* argv[]) {
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/WaveSX", 0777);
+    FILE* logf = fopen("sdmc:/config/WaveSX/bg.log", "w");
+    if (logf) { fprintf(logf, "WaveSX BG started OK\n"); fclose(logf); }
+
     mpg123_init();
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    PadState pad;
-    padInitializeDefault(&pad);
 
     size_t bufSize = (BUF_FRAMES * 2 * sizeof(s16) + 0xFFF) & ~0xFFF;
     s16* outBuf[2];
@@ -143,17 +152,14 @@ int main(int argc, char* argv[]) {
     u64 prevKeys = 0;
 
     while (appletMainLoop()) {
-        padUpdate(&pad);
-        u64 kHeld = padGetButtons(&pad);
+        u64 kHeld = readGlobalButtons();
         u64 kDown = kHeld & ~prevKeys;
         prevKeys = kHeld;
 
-        // Быстрая пауза в игре: L + R + Вниз
         if ((kHeld & HidNpadButton_L) && (kHeld & HidNpadButton_R) && (kDown & HidNpadButton_Down)) {
             pausedByCombo = !pausedByCombo;
         }
 
-        // Проверяем, не запущено ли основное приложение WaveSX (по блокировке файла)
         FILE* lockCheck = fopen("sdmc:/config/WaveSX/active.lock", "r");
         bool appRunning = (lockCheck != NULL);
         if (lockCheck) fclose(lockCheck);
@@ -189,7 +195,6 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // Переключение на следующий трек в фоне: L + R + Вправо
         bool skipNext = ((kHeld & HidNpadButton_L) && (kHeld & HidNpadButton_R) && (kDown & HidNpadButton_Right));
 
         int needed = (int)(BUF_FRAMES * cfg.spd) + 4;
