@@ -20,7 +20,7 @@ jobs:
           /opt/devkitpro/tools/bin/bin2s data/font.ttf -H build/font_ttf.h | /opt/devkitpro/devkitA64/bin/aarch64-none-elf-as -o build/font_ttf.o
           /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -O2 -std=gnu++17 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -Ibuild -I/opt/devkitpro/libnx/include -I/opt/devkitpro/portlibs/switch/include -I/opt/devkitpro/portlibs/switch/include/SDL2 -c source/main.cpp -o build/main.o
           /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -specs=/opt/devkitpro/libnx/switch.specs -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE build/main.o build/font_ttf.o -L/opt/devkitpro/libnx/lib -L/opt/devkitpro/portlibs/switch/lib -lSDL2_ttf -lfreetype -lharfbuzz -lbz2 -lpng -lz -lSDL2 -lmpg123 -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm -o WaveSX.elf
-          /opt/devkitpro/tools/bin/nacptool --create "WaveSX" "P747" "1.3.4" WaveSX.nacp
+          /opt/devkitpro/tools/bin/nacptool --create "WaveSX" "P747" "1.3.5" WaveSX.nacp
           /opt/devkitpro/tools/bin/elf2nro WaveSX.elf WaveSX.nro --nacp=WaveSX.nacp
 
       - name: Build WaveSX Background Sysmodule
@@ -29,7 +29,9 @@ jobs:
           /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -O2 -std=gnu++17 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -I/opt/devkitpro/libnx/include -I/opt/devkitpro/portlibs/switch/include -c sysmodule/source/main.cpp -o build_sys/main.o
           /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -specs=/opt/devkitpro/libnx/switch.specs -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE build_sys/main.o -L/opt/devkitpro/libnx/lib -L/opt/devkitpro/portlibs/switch/lib -lmpg123 -lnx -lm -o build_sys/wavesx_bg.elf
           /opt/devkitpro/tools/bin/elf2nso build_sys/wavesx_bg.elf build_sys/main.nso
-          python3 -c 'import json; c=json.load(open("/opt/devkitpro/libnx/default.json")); c.update({"name":"WaveSX_BG","title_id":"0x420000000007E51F","title_id_range_min":"0x420000000007E51F","title_id_range_max":"0x420000000007E51F","process_category":1,"pool_partition":2,"main_thread_stack_size":"0x00004000","default_cpu_id":3}); c["service_access"]=list(set(c["service_access"]+["audout:u","fsp-srv","sm:","set:sys","apm","psc:m"])); json.dump(c,open("build_sys/config.json","w"))'
+          TMPL=$(find /opt/devkitpro -name "*.json" | head -n 1)
+          echo "Found template: $TMPL"
+          python3 -c 'import sys,json; p=sys.argv[1]; c=json.load(open(p)) if p else {"is_retail":True,"is_64_bit":True,"address_space_type":3,"filesystem_access":{"permissions":"0xffffffffffffffff"},"service_access":[],"service_host":[],"kernel_capabilities":[{"type":"kernel_flags","value":{"highest_thread_priority":63,"lowest_thread_priority":24,"lowest_cpu_id":0,"highest_cpu_id":3}},{"type":"min_kernel_version","value":"0x0030"}]}; c.update({"name":"WaveSX_BG","title_id":"0x420000000007E51F","title_id_range_min":"0x420000000007E51F","title_id_range_max":"0x420000000007E51F","process_category":1,"pool_partition":2,"main_thread_stack_size":"0x00004000","main_thread_priority":49,"default_cpu_id":3}); c["service_access"]=list(set(c.get("service_access",[])+["audout:u","fsp-srv","sm:","set:sys","apm","psc:m"])); json.dump(c,open("build_sys/config.json","w"))' "$TMPL"
           /opt/devkitpro/tools/bin/npdmtool build_sys/config.json build_sys/main.npdm
           rm -f build_sys/config.json build_sys/main.o build_sys/wavesx_bg.elf
           /opt/devkitpro/tools/bin/build_pfs0 build_sys exefs.nsp
