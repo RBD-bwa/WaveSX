@@ -17,7 +17,7 @@ extern "C" {
     u32 __nx_applet_type = AppletType_None;
     u32 __nx_fs_num_sessions = 1;
     void __libnx_initheap(void) {
-        static char inner_heap[0x600000];
+        static char inner_heap[0x180000];
         extern char* fake_heap_start;
         extern char* fake_heap_end;
         fake_heap_start = inner_heap;
