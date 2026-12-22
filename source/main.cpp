@@ -19,6 +19,7 @@
 #define SCREEN_H 720
 #define OUT_RATE 48000
 #define SPECTRUM_BARS 32
+#define FFT_SIZE 2048
 
 struct TrackInfo {
     std::string name;
@@ -83,10 +84,110 @@ struct StreamPlayer {
     float waveScope[128] = {0.0f};
     float waveLeft[128] = {0.0f};
     float waveRight[128] = {0.0f};
+    float fftInput[FFT_SIZE] = {0.0f};
+    float fftReal[FFT_SIZE] = {0.0f};
+    float fftImag[FFT_SIZE] = {0.0f};
+    int fftWritePos = 0;
+    int fftSamplesSinceUpdate = 0;
     std::vector<s16> tempBuf;
 };
 
 static StreamPlayer g_player;
+static float g_fftWindow[FFT_SIZE];
+
+static void initSpectrumAnalyzer(void) {
+    for (int i = 0; i < FFT_SIZE; ++i) {
+        g_fftWindow[i] = 0.5f - 0.5f * cosf((2.0f * (float)M_PI * i) / (FFT_SIZE - 1));
+    }
+}
+
+// Called with g_player.mtx held. This is a real 2048-point FFT over the
+// post-EQ PCM signal, split into logarithmic frequency bands.
+static void updateSpectrumFromFFTLocked(void) {
+    for (int i = 0; i < FFT_SIZE; ++i) {
+        int src = (g_player.fftWritePos + i) % FFT_SIZE;
+        g_player.fftReal[i] = g_player.fftInput[src] * g_fftWindow[i];
+        g_player.fftImag[i] = 0.0f;
+    }
+
+    // Bit-reversal permutation.
+    int j = 0;
+    for (int i = 1; i < FFT_SIZE; ++i) {
+        int bit = FFT_SIZE >> 1;
+        while (j & bit) {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if (i < j) {
+            std::swap(g_player.fftReal[i], g_player.fftReal[j]);
+            std::swap(g_player.fftImag[i], g_player.fftImag[j]);
+        }
+    }
+
+    // Iterative radix-2 Cooley-Tukey FFT.
+    for (int len = 2; len <= FFT_SIZE; len <<= 1) {
+        const float angle = -2.0f * (float)M_PI / (float)len;
+        const float wLenR = cosf(angle);
+        const float wLenI = sinf(angle);
+        for (int base = 0; base < FFT_SIZE; base += len) {
+            float wR = 1.0f;
+            float wI = 0.0f;
+            const int half = len >> 1;
+            for (int k = 0; k < half; ++k) {
+                const int even = base + k;
+                const int odd = even + half;
+                const float vR = g_player.fftReal[odd] * wR - g_player.fftImag[odd] * wI;
+                const float vI = g_player.fftReal[odd] * wI + g_player.fftImag[odd] * wR;
+                const float uR = g_player.fftReal[even];
+                const float uI = g_player.fftImag[even];
+                g_player.fftReal[even] = uR + vR;
+                g_player.fftImag[even] = uI + vI;
+                g_player.fftReal[odd] = uR - vR;
+                g_player.fftImag[odd] = uI - vI;
+                const float nextWR = wR * wLenR - wI * wLenI;
+                wI = wR * wLenI + wI * wLenR;
+                wR = nextWR;
+            }
+        }
+    }
+
+    const float minFreq = 35.0f;
+    const float maxFreq = 17000.0f;
+    const float logRange = logf(maxFreq / minFreq);
+    for (int band = 0; band < SPECTRUM_BARS; ++band) {
+        const float lo = minFreq * expf(logRange * ((float)band / SPECTRUM_BARS));
+        const float hi = minFreq * expf(logRange * ((float)(band + 1) / SPECTRUM_BARS));
+        int firstBin = std::max(1, (int)floorf(lo * FFT_SIZE / OUT_RATE));
+        int lastBin = std::min(FFT_SIZE / 2, (int)ceilf(hi * FFT_SIZE / OUT_RATE));
+        if (lastBin < firstBin) lastBin = firstBin;
+
+        float amplitude = 0.0f;
+        for (int bin = firstBin; bin <= lastBin; ++bin) {
+            const float re = g_player.fftReal[bin];
+            const float im = g_player.fftImag[bin];
+            const float magnitude = sqrtf(re * re + im * im) * (4.0f / FFT_SIZE);
+            amplitude = std::max(amplitude, magnitude);
+        }
+        const float db = 20.0f * log10f(std::max(0.000001f, amplitude));
+        float target = (db + 60.0f) / 48.0f;
+        target = std::max(0.0f, std::min(1.0f, target));
+        target = powf(target, 0.82f);
+
+        const float current = g_player.spectrum[band];
+        const float response = (target > current) ? 0.72f : 0.24f;
+        g_player.spectrum[band] = current + (target - current) * response;
+    }
+}
+
+static float limitOutputSample(float sample) {
+    const float magnitude = fabsf(sample);
+    const float threshold = 0.88f;
+    if (magnitude <= threshold) return sample;
+    const float compressed = threshold + 0.115f * (1.0f - expf(-(magnitude - threshold) / 0.115f));
+    const float limited = std::min(0.995f, compressed);
+    return (sample < 0.0f) ? -limited : limited;
+}
 
 static void updateEqFilters(void) {
     const float freqs[5] = {60.0f, 230.0f, 910.0f, 3600.0f, 14000.0f};
@@ -108,6 +209,12 @@ static void closeStreamLocked(void) {
     g_player.curFrame = 0;
     g_player.playing = false;
     g_player.trackEnded = false;
+    g_player.fftWritePos = 0;
+    g_player.fftSamplesSinceUpdate = 0;
+    memset(g_player.spectrum, 0, sizeof(g_player.spectrum));
+    memset(g_player.waveScope, 0, sizeof(g_player.waveScope));
+    memset(g_player.waveLeft, 0, sizeof(g_player.waveLeft));
+    memset(g_player.waveRight, 0, sizeof(g_player.waveRight));
 }
 
 static void audioCallback(void* userdata, Uint8* stream, int len) {
@@ -118,7 +225,8 @@ static void audioCallback(void* userdata, Uint8* stream, int len) {
 
     SDL_LockMutex(g_player.mtx);
     if (!g_player.playing || (!g_player.mh && !g_player.isWav)) {
-        for (int b = 0; b < SPECTRUM_BARS; b++) g_player.spectrum[b] *= 0.85f;
+        g_player.fftSamplesSinceUpdate = 0;
+        for (int b = 0; b < SPECTRUM_BARS; b++) g_player.spectrum[b] *= 0.78f;
         for (int w = 0; w < 128; w++) {
             g_player.waveScope[w] *= 0.85f;
             g_player.waveLeft[w] *= 0.85f;
@@ -162,7 +270,11 @@ static void audioCallback(void* userdata, Uint8* stream, int len) {
         if (pos >= 0) g_player.curFrame = (size_t)pos;
     }
 
-    float maxBlockPeak = 0.0f;
+    bool fftReady = false;
+    float recentLeft[1024];
+    float recentRight[1024];
+    const int recentCount = std::min(1024, outFrames);
+    const int recentStart = std::max(0, outFrames - recentCount);
     if (gotFrames > 1) {
         double step = (double)(gotFrames - 1) / (double)outFrames;
         double srcPos = 0.0;
@@ -177,37 +289,58 @@ static void audioCallback(void* userdata, Uint8* stream, int len) {
                 l = g_player.filters[b].process(l, 0);
                 r = g_player.filters[b].process(r, 1);
             }
-            // Extra output gain compensates for lower perceived app playback level.
-            // tanh provides a soft ceiling so boosted peaks do not hard-clip.
-            const float outputGain = g_player.volume * 2.0f;
-            l = tanhf(l * outputGain);
-            r = tanhf(r * outputGain);
+            // Analyze the actual post-EQ signal before master gain. This keeps
+            // frequency response tied to the music, not to an animated formula.
+            const float analysisMono = 0.5f * (l + r);
+            g_player.fftInput[g_player.fftWritePos] = analysisMono;
+            g_player.fftWritePos = (g_player.fftWritePos + 1) % FFT_SIZE;
+            ++g_player.fftSamplesSinceUpdate;
+            if (g_player.fftSamplesSinceUpdate >= FFT_SIZE) {
+                g_player.fftSamplesSinceUpdate = 0;
+                fftReady = true;
+            }
+
+            // Slightly stronger clean gain than the previous build. A soft
+            // limiter only touches peaks, avoiding the constant tanh saturation.
+            const float outputGain = g_player.volume * 2.35f;
+            l = limitOutputSample(l * outputGain);
+            r = limitOutputSample(r * outputGain);
             out[i * 2] = (s16)(l * 32767.0f);
             out[i * 2 + 1] = (s16)(r * 32767.0f);
 
-            float mono = 0.5f * (l + r);
-            if (fabsf(mono) > maxBlockPeak) maxBlockPeak = fabsf(mono);
-
-            // Sample the complete audio callback, not just its first few milliseconds.
-            int waveIndex = (i * 128) / std::max(1, outFrames);
-            waveIndex = std::min(127, std::max(0, waveIndex));
-            g_player.waveScope[waveIndex] = mono;
-            g_player.waveLeft[waveIndex] = l;
-            g_player.waveRight[waveIndex] = r;
+            if (i >= recentStart) {
+                const int recentIndex = i - recentStart;
+                if (recentIndex < 1024) {
+                    recentLeft[recentIndex] = l;
+                    recentRight[recentIndex] = r;
+                }
+            }
             srcPos += step;
+        }
+
+        // Reduce the newest 1024 output samples into 128 points. This preserves
+        // a real short waveform window instead of aliasing the whole callback.
+        for (int point = 0; point < 128; ++point) {
+            int begin = (point * recentCount) / 128;
+            int end = ((point + 1) * recentCount) / 128;
+            end = std::max(begin + 1, end);
+            end = std::min(recentCount, end);
+            float sumL = 0.0f, sumR = 0.0f;
+            int n = 0;
+            for (int j = begin; j < end; ++j) {
+                sumL += recentLeft[j];
+                sumR += recentRight[j];
+                ++n;
+            }
+            const float avgL = (n > 0) ? sumL / n : 0.0f;
+            const float avgR = (n > 0) ? sumR / n : 0.0f;
+            g_player.waveLeft[point] = avgL;
+            g_player.waveRight[point] = avgR;
+            g_player.waveScope[point] = 0.5f * (avgL + avgR);
         }
     }
 
-    // Lightweight level-reactive display data. This is an amplitude display, not an FFT spectrum.
-    for (int b = 0; b < SPECTRUM_BARS; b++) {
-        float norm = (float)b / (float)(SPECTRUM_BARS - 1);
-        int eqIdx = (int)(norm * 4.99f);
-        float eqBoost = powf(10.0f, g_player.bandGain[eqIdx] / 24.0f);
-        float shape = (b < 8) ? 1.15f : ((b < 20) ? 0.90f : 0.70f);
-        float variation = 0.65f + 0.35f * sinf((float)g_player.curFrame * 0.0025f * (b + 1));
-        float target = std::min(1.0f, maxBlockPeak * shape * eqBoost * variation * 1.45f);
-        g_player.spectrum[b] = (target > g_player.spectrum[b]) ? target : (g_player.spectrum[b] * 0.82f + target * 0.18f);
-    }
+    if (fftReady) updateSpectrumFromFFTLocked();
 
     if (g_player.trackEnded && gotFrames == 0) g_player.playing = false;
     SDL_UnlockMutex(g_player.mtx);
@@ -392,6 +525,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     updateEqFilters();
+    initSpectrumAnalyzer();
 
     int themeIdx = 0, visMode = 0, presetIdx = 0, langIdx = 1;
     std::string lastPath;
@@ -772,10 +906,12 @@ int main(int argc, char* argv[]) {
 
         // Smooth audio-analysis updates at the display frame rate.
         // Audio callbacks update in blocks; this interpolation hides visible stepping.
-        const float spectrumAlpha = 1.0f - expf(-frameDt * 22.0f);
-        const float waveAlpha = 1.0f - expf(-frameDt * 30.0f);
+        const float spectrumAttackAlpha = 1.0f - expf(-frameDt * 40.0f);
+        const float spectrumReleaseAlpha = 1.0f - expf(-frameDt * 16.0f);
+        const float waveAlpha = 1.0f - expf(-frameDt * 42.0f);
         for (int i = 0; i < SPECTRUM_BARS; ++i) {
-            smoothedSpectrum[i] += (spec[i] - smoothedSpectrum[i]) * spectrumAlpha;
+            const float alpha = (spec[i] > smoothedSpectrum[i]) ? spectrumAttackAlpha : spectrumReleaseAlpha;
+            smoothedSpectrum[i] += (spec[i] - smoothedSpectrum[i]) * alpha;
             spec[i] = smoothedSpectrum[i];
         }
         for (int i = 0; i < 128; ++i) {
@@ -822,10 +958,16 @@ int main(int argc, char* argv[]) {
                     drawLine(x1, y1, x2, y2, lc);
                 }
             } else if (visMode == 2) {
-                int barW = (right - left) / SPECTRUM_BARS;
-                for (int b = 0; b < SPECTRUM_BARS; b++) {
-                    int h = (int)(spec[b] * 250.0f);
-                    drawRect(left + b * barW + 4, 355 - h, barW - 8, h * 2, getBarColor(b, SPECTRUM_BARS, (int)(spec[b] * 100.0f)));
+                // Mirror Wave is a mirrored time-domain waveform, not another spectrum display.
+                const int midY = 355;
+                drawLine(left, midY, right, midY, T.muted);
+                for (int i = 0; i < 127; ++i) {
+                    int x1 = left + (i * (right - left)) / 127;
+                    int x2 = left + ((i + 1) * (right - left)) / 127;
+                    int amp1 = (int)(fabsf(wave[i]) * 245.0f);
+                    int amp2 = (int)(fabsf(wave[i + 1]) * 245.0f);
+                    drawLine(x1, midY - amp1, x2, midY - amp2, T.accent);
+                    drawLine(x1, midY + amp1, x2, midY + amp2, T.secondary);
                 }
             } else if (visMode == 3) {
                 int barW = (right - left) / SPECTRUM_BARS;
@@ -948,10 +1090,16 @@ int main(int argc, char* argv[]) {
                 drawLine(x1, y1, x2, y2, c);
             }
         } else if (visMode == 2) {
-            int barW = 700 / SPECTRUM_BARS;
-            for (int b = 0; b < SPECTRUM_BARS; b++) {
-                int h = (int)(spec[b] * 75.0f);
-                drawRect(91 + b * barW + 2, 220 - h, barW - 5, h * 2, getBarColor(b, SPECTRUM_BARS, (int)(spec[b] * 100.0f)));
+            // Mirror Wave uses the actual waveform mirrored around its center line.
+            const int midY = 205;
+            drawLine(88, midY, 798, midY, T.muted);
+            for (int i = 0; i < 127; ++i) {
+                int x1 = 88 + (i * 710) / 127;
+                int x2 = 88 + ((i + 1) * 710) / 127;
+                int amp1 = (int)(fabsf(wave[i]) * 88.0f);
+                int amp2 = (int)(fabsf(wave[i + 1]) * 88.0f);
+                drawLine(x1, midY - amp1, x2, midY - amp2, T.accent);
+                drawLine(x1, midY + amp1, x2, midY + amp2, T.secondary);
             }
         } else if (visMode == 3) {
             int barW = 700 / SPECTRUM_BARS;
