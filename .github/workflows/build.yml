@@ -1,3 +1,4 @@
+
 name: Build WaveSX
 
 on:
@@ -17,43 +18,23 @@ jobs:
       - name: Build WaveSX.nro
         run: |
           mkdir -p build
+
           /opt/devkitpro/tools/bin/bin2s data/font.ttf -H build/font_ttf.h | /opt/devkitpro/devkitA64/bin/aarch64-none-elf-as -o build/font_ttf.o
+
           /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -O2 -std=gnu++17 -D__SWITCH__ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -Ibuild -I/opt/devkitpro/libnx/include -I/opt/devkitpro/portlibs/switch/include -I/opt/devkitpro/portlibs/switch/include/SDL2 -c source/main.cpp -o build/main.o
+
           /opt/devkitpro/devkitA64/bin/aarch64-none-elf-g++ -specs=/opt/devkitpro/libnx/switch.specs -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE build/main.o build/font_ttf.o -L/opt/devkitpro/libnx/lib -L/opt/devkitpro/portlibs/switch/lib -lSDL2_ttf -lfreetype -lharfbuzz -lbz2 -lpng -lz -lSDL2 -lmpg123 -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm -o WaveSX.elf
+
           /opt/devkitpro/tools/bin/nacptool --create "WaveSX" "P747" "1.4.0" WaveSX.nacp
+
           /opt/devkitpro/tools/bin/elf2nro WaveSX.elf WaveSX.nro --nacp=WaveSX.nacp
 
-      - name: Build WaveSX Background Sysmodule via Official Example
+      - name: Package WaveSX
         run: |
-          cp -r /opt/devkitpro/examples/switch/sysmodule /tmp/sysmod
-          cp sysmodule/source/main.cpp /tmp/sysmod/source/main.cpp
-          sed -i 's/-lnx/-lmpg123 -lnx -lm/g' /tmp/sysmod/Makefile
-          sed -i 's/0100000000000000/420000000007E51F/g' /tmp/sysmod/Makefile /tmp/sysmod/*.json 2>/dev/null || true
-          python3 -c '
-          import glob, json
-          for f in glob.glob("/tmp/sysmod/*.json"):
-              c = json.load(open(f))
-              c["name"] = "WaveSX_BG"
-              c["title_id"] = "0x420000000007E51F"
-              c["title_id_range_min"] = "0x420000000007E51F"
-              c["title_id_range_max"] = "0x420000000007E51F"
-              for s in ["audout:u", "fsp-srv", "sm:", "set:sys", "apm", "psc:m"]:
-                  if s not in c.get("service_access", []):
-                      c["service_access"].append(s)
-              json.dump(c, open(f, "w"), indent=2)
-          '
-          make -C /tmp/sysmod -j$(nproc)
-          find /tmp/sysmod -name "*.nsp" -exec cp {} exefs.nsp \;
-
-      - name: Package WaveSX-Pack
-        run: |
-          mkdir -p pack/switch/WaveSX pack/music pack/atmosphere/contents/420000000007E51F/flags
+          mkdir -p pack/switch/WaveSX
           cp WaveSX.nro pack/switch/WaveSX/WaveSX.nro
-          cp exefs.nsp pack/atmosphere/contents/420000000007E51F/exefs.nsp
-          touch pack/atmosphere/contents/420000000007E51F/flags/boot2.flag
-          printf '{"name":"WaveSX BG","tid":"420000000007E51F","requires_reboot":false}' > pack/atmosphere/contents/420000000007E51F/toolbox.json
 
-      - name: Upload WaveSX-Pack Artifact
+      - name: Upload WaveSX Artifact
         uses: actions/upload-artifact@v4
         with:
           name: WaveSX-Pack
