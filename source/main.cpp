@@ -81,8 +81,8 @@ struct StreamPlayer {
     Biquad filters[5];
     float spectrum[SPECTRUM_BARS] = {0.0f};
     float waveScope[128] = {0.0f};
-    float vuLeft = 0.0f;
-    float vuRight = 0.0f;
+    float waveLeft[128] = {0.0f};
+    float waveRight[128] = {0.0f};
     std::vector<s16> tempBuf;
 };
 
@@ -119,9 +119,11 @@ static void audioCallback(void* userdata, Uint8* stream, int len) {
     SDL_LockMutex(g_player.mtx);
     if (!g_player.playing || (!g_player.mh && !g_player.isWav)) {
         for (int b = 0; b < SPECTRUM_BARS; b++) g_player.spectrum[b] *= 0.85f;
-        for (int w = 0; w < 128; w++) g_player.waveScope[w] *= 0.85f;
-        g_player.vuLeft *= 0.86f;
-        g_player.vuRight *= 0.86f;
+        for (int w = 0; w < 128; w++) {
+            g_player.waveScope[w] *= 0.85f;
+            g_player.waveLeft[w] *= 0.85f;
+            g_player.waveRight[w] *= 0.85f;
+        }
         SDL_UnlockMutex(g_player.mtx);
         return;
     }
@@ -161,8 +163,6 @@ static void audioCallback(void* userdata, Uint8* stream, int len) {
     }
 
     float maxBlockPeak = 0.0f;
-    float maxLeftPeak = 0.0f;
-    float maxRightPeak = 0.0f;
     if (gotFrames > 1) {
         double step = (double)(gotFrames - 1) / (double)outFrames;
         double srcPos = 0.0;
@@ -177,32 +177,26 @@ static void audioCallback(void* userdata, Uint8* stream, int len) {
                 l = g_player.filters[b].process(l, 0);
                 r = g_player.filters[b].process(r, 1);
             }
-            l = tanhf(l * g_player.volume);
-            r = tanhf(r * g_player.volume);
+            // Extra output gain compensates for lower perceived app playback level.
+            // tanh provides a soft ceiling so boosted peaks do not hard-clip.
+            const float outputGain = g_player.volume * 2.0f;
+            l = tanhf(l * outputGain);
+            r = tanhf(r * outputGain);
             out[i * 2] = (s16)(l * 32767.0f);
             out[i * 2 + 1] = (s16)(r * 32767.0f);
 
-            float absL = fabsf(l);
-            float absR = fabsf(r);
-            if (absL > maxLeftPeak) maxLeftPeak = absL;
-            if (absR > maxRightPeak) maxRightPeak = absR;
-
             float mono = 0.5f * (l + r);
             if (fabsf(mono) > maxBlockPeak) maxBlockPeak = fabsf(mono);
-            if (i < 128) g_player.waveScope[i] = mono;
+
+            // Sample the complete audio callback, not just its first few milliseconds.
+            int waveIndex = (i * 128) / std::max(1, outFrames);
+            waveIndex = std::min(127, std::max(0, waveIndex));
+            g_player.waveScope[waveIndex] = mono;
+            g_player.waveLeft[waveIndex] = l;
+            g_player.waveRight[waveIndex] = r;
             srcPos += step;
         }
     }
-
-    // Fast attack / gentle release keeps the analog VU needles readable.
-    const float vuAttack = 0.48f;
-    const float vuRelease = 0.14f;
-    g_player.vuLeft = (maxLeftPeak > g_player.vuLeft)
-        ? (g_player.vuLeft + (maxLeftPeak - g_player.vuLeft) * vuAttack)
-        : (g_player.vuLeft + (maxLeftPeak - g_player.vuLeft) * vuRelease);
-    g_player.vuRight = (maxRightPeak > g_player.vuRight)
-        ? (g_player.vuRight + (maxRightPeak - g_player.vuRight) * vuAttack)
-        : (g_player.vuRight + (maxRightPeak - g_player.vuRight) * vuRelease);
 
     // Lightweight level-reactive display data. This is an amplitude display, not an FFT spectrum.
     for (int b = 0; b < SPECTRUM_BARS; b++) {
@@ -455,8 +449,10 @@ int main(int argc, char* argv[]) {
     std::string marqueeTrackTitle;
     Uint32 marqueeTrackStart = SDL_GetTicks();
 
-    const char* visNamesEn[6] = {"Spectrum Bars", "Oscilloscope", "Mirror Wave", "Retro Blocks", "Neon Ring", "Analog VU"};
-    const char* visNamesRu[6] = {"Столбики", "Осциллограф", "Зеркало", "Ретро-блоки", "Неоновое кольцо", "Стрелочные VU"};
+    const char* visNamesEn[6] = {"Spectrum Bars", "Oscilloscope", "Mirror Wave", "Retro Blocks", "Neon Ring", "Stereo Ribbon"};
+    const char* visNamesRu[6] = {"Столбики", "Осциллограф", "Зеркало", "Ретро-блоки", "Неоновое кольцо", "Стереолента"};
+    const char* themeNamesRu[6] = {"Аналоговая студия", "Оранжевый Walkman", "Изумрудная матрица", "Красный OLED", "Королевский фиолетовый", "Чёрно-белая"};
+    const char* presetNamesRu[6] = {"Ровный", "Усиление баса", "Электроника", "Вокал", "Рок", "Ручной"};
     const char* modeNamesEn[3] = {"Next Track", "Loop Track", "Shuffle"};
     const char* modeNamesRu[3] = {"По очереди", "Повтор трека", "Случайно"};
     const char* bandNames[5] = {"60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"};
@@ -483,17 +479,62 @@ int main(int argc, char* argv[]) {
         }
     };
 
+    // Text textures are cached instead of being rasterized and recreated every frame.
+    // This removes a large amount of avoidable CPU work and allocation churn on Switch.
+    struct CachedText {
+        TTF_Font* font;
+        std::string text;
+        SDL_Color color;
+        SDL_Texture* texture;
+        int width;
+        int height;
+        unsigned int lastUsedFrame;
+    };
+    std::vector<CachedText> textCache;
+    unsigned int renderFrameCounter = 0;
+
+    auto sameColor = [](SDL_Color a, SDL_Color b) {
+        return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+    };
+
     auto drawText = [&](TTF_Font* f, const char* txt, int x, int y, SDL_Color col, bool center = false) {
         if (!f || !txt || !txt[0]) return;
-        SDL_Surface* s = TTF_RenderUTF8_Blended(f, txt, col);
-        if (!s) return;
-        SDL_Texture* t = SDL_CreateTextureFromSurface(ren, s);
-        if (t) {
-            SDL_Rect r = {center ? (x - s->w / 2) : x, y, s->w, s->h};
-            SDL_RenderCopy(ren, t, NULL, &r);
-            SDL_DestroyTexture(t);
+
+        for (CachedText& entry : textCache) {
+            if (entry.font == f && entry.text == txt && sameColor(entry.color, col)) {
+                entry.lastUsedFrame = renderFrameCounter;
+                SDL_Rect dst = {center ? (x - entry.width / 2) : x, y, entry.width, entry.height};
+                SDL_RenderCopy(ren, entry.texture, NULL, &dst);
+                return;
+            }
         }
-        SDL_FreeSurface(s);
+
+        SDL_Surface* surface = TTF_RenderUTF8_Blended(f, txt, col);
+        if (!surface) return;
+        SDL_Texture* texture = SDL_CreateTextureFromSurface(ren, surface);
+        const int textW = surface->w;
+        const int textH = surface->h;
+        SDL_FreeSurface(surface);
+        if (!texture) return;
+
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+
+        // Keep memory bounded when the playlist contains many different track names.
+        const size_t maxCachedTexts = 192;
+        if (textCache.size() >= maxCachedTexts) {
+            auto oldest = std::min_element(textCache.begin(), textCache.end(),
+                [](const CachedText& a, const CachedText& b) {
+                    return a.lastUsedFrame < b.lastUsedFrame;
+                });
+            if (oldest != textCache.end()) {
+                SDL_DestroyTexture(oldest->texture);
+                textCache.erase(oldest);
+            }
+        }
+
+        textCache.push_back({f, txt, col, texture, textW, textH, renderFrameCounter});
+        SDL_Rect dst = {center ? (x - textW / 2) : x, y, textW, textH};
+        SDL_RenderCopy(ren, texture, NULL, &dst);
     };
 
     auto fitText = [&](TTF_Font* f, std::string txt, int maxWidth) -> std::string {
@@ -524,6 +565,11 @@ int main(int argc, char* argv[]) {
         int w = 0, h = 0;
         if (TTF_SizeUTF8(f, fitted.c_str(), &w, &h) != 0) return;
         drawText(f, fitted.c_str(), rightX - w, y, col);
+    };
+
+    auto drawTextFitCentered = [&](TTF_Font* f, std::string txt, int centerX, int y, int maxWidth, SDL_Color col) {
+        std::string fitted = fitText(f, txt, maxWidth);
+        if (!fitted.empty()) drawText(f, fitted.c_str(), centerX, y, col, true);
     };
 
     auto drawTextMarquee = [&](TTF_Font* f, const std::string& txt, int x, int y, int maxWidth, SDL_Color col, Uint32 trackStart) {
@@ -571,7 +617,20 @@ int main(int argc, char* argv[]) {
         };
     };
 
+    Uint32 previousFrameTicks = SDL_GetTicks();
+    float smoothedSpectrum[SPECTRUM_BARS] = {0.0f};
+    float smoothedWave[128] = {0.0f};
+    float smoothedWaveL[128] = {0.0f};
+    float smoothedWaveR[128] = {0.0f};
+
     while (appletMainLoop()) {
+        ++renderFrameCounter;
+        const Uint32 frameTicks = SDL_GetTicks();
+        float frameDt = (float)(frameTicks - previousFrameTicks) * 0.001f;
+        previousFrameTicks = frameTicks;
+        // Clamp unusually long frames so the visual smoothing does not jump after stalls.
+        frameDt = std::max(0.001f, std::min(0.050f, frameDt));
+
         padUpdate(&pad);
         u64 kDown = padGetButtonsDown(&pad);
         u64 kHeld = padGetButtons(&pad);
@@ -703,13 +762,30 @@ int main(int argc, char* argv[]) {
         float curVol = g_player.volume;
         float curSpd = g_player.speed;
         int curMode = g_player.playMode;
-        float vuLeft = g_player.vuLeft;
-        float vuRight = g_player.vuRight;
-        float spec[SPECTRUM_BARS], wave[128], gains[5];
+        float spec[SPECTRUM_BARS], wave[128], waveL[128], waveR[128], gains[5];
         memcpy(spec, g_player.spectrum, sizeof(spec));
         memcpy(wave, g_player.waveScope, sizeof(wave));
+        memcpy(waveL, g_player.waveLeft, sizeof(waveL));
+        memcpy(waveR, g_player.waveRight, sizeof(waveR));
         memcpy(gains, g_player.bandGain, sizeof(gains));
         SDL_UnlockMutex(g_player.mtx);
+
+        // Smooth audio-analysis updates at the display frame rate.
+        // Audio callbacks update in blocks; this interpolation hides visible stepping.
+        const float spectrumAlpha = 1.0f - expf(-frameDt * 22.0f);
+        const float waveAlpha = 1.0f - expf(-frameDt * 30.0f);
+        for (int i = 0; i < SPECTRUM_BARS; ++i) {
+            smoothedSpectrum[i] += (spec[i] - smoothedSpectrum[i]) * spectrumAlpha;
+            spec[i] = smoothedSpectrum[i];
+        }
+        for (int i = 0; i < 128; ++i) {
+            smoothedWave[i] += (wave[i] - smoothedWave[i]) * waveAlpha;
+            smoothedWaveL[i] += (waveL[i] - smoothedWaveL[i]) * waveAlpha;
+            smoothedWaveR[i] += (waveR[i] - smoothedWaveR[i]) * waveAlpha;
+            wave[i] = smoothedWave[i];
+            waveL[i] = smoothedWaveL[i];
+            waveR[i] = smoothedWaveR[i];
+        }
 
         auto getBarColor = [&](int b, int totalBars, int levelPct) -> SDL_Color {
             static const SDL_Color palettes[6][3] = {
@@ -726,60 +802,10 @@ int main(int argc, char* argv[]) {
             return lerpCol(palettes[themeIdx][1], palettes[themeIdx][2], (mix - 0.5f) * 2.0f);
         };
 
-        // A pair of mechanical VU meters: independent left/right peaks drive the needles.
-        auto drawVuMeter = [&](int cx, int cy, int radius, float level, const char* channel) {
-            const float startDeg = 210.0f;
-            const float sweepDeg = 120.0f;
-            const SDL_Color arcCol = T.muted;
-            const SDL_Color needleCol = (level > 0.82f) ? T.secondary : T.accent;
-
-            for (int i = 0; i < 64; i++) {
-                float a1 = (startDeg + sweepDeg * (float)i / 64.0f) * (float)M_PI / 180.0f;
-                float a2 = (startDeg + sweepDeg * (float)(i + 1) / 64.0f) * (float)M_PI / 180.0f;
-                int x1 = cx + (int)(cosf(a1) * radius);
-                int y1 = cy + (int)(sinf(a1) * radius);
-                int x2 = cx + (int)(cosf(a2) * radius);
-                int y2 = cy + (int)(sinf(a2) * radius);
-                drawLine(x1, y1, x2, y2, arcCol);
-            }
-
-            const char* scaleLabels[5] = {"-30", "-20", "-10", "0", "+3"};
-            const int labelTicks[5] = {0, 2, 5, 8, 10};
-            for (int tick = 0; tick <= 10; tick++) {
-                float a = (startDeg + sweepDeg * (float)tick / 10.0f) * (float)M_PI / 180.0f;
-                float innerR = radius - ((tick % 2 == 0) ? 13.0f : 8.0f);
-                int x1 = cx + (int)(cosf(a) * innerR);
-                int y1 = cy + (int)(sinf(a) * innerR);
-                int x2 = cx + (int)(cosf(a) * radius);
-                int y2 = cy + (int)(sinf(a) * radius);
-                drawLine(x1, y1, x2, y2, (tick == 8 || tick == 10) ? T.secondary : T.muted);
-            }
-            for (int i = 0; i < 5; i++) {
-                float a = (startDeg + sweepDeg * (float)labelTicks[i] / 10.0f) * (float)M_PI / 180.0f;
-                int tx = cx + (int)(cosf(a) * (radius - 27));
-                int ty = cy + (int)(sinf(a) * (radius - 27)) - 6;
-                drawText(fontTiny, scaleLabels[i], tx, ty, T.muted, true);
-            }
-
-            float safeLevel = std::max(0.0001f, std::min(1.0f, level));
-            float db = 20.0f * log10f(safeLevel);
-            float normalized = std::max(0.0f, std::min(1.0f, (db + 36.0f) / 39.0f));
-            float needleDeg = startDeg + sweepDeg * normalized;
-            float needleRad = needleDeg * (float)M_PI / 180.0f;
-            int nx = cx + (int)(cosf(needleRad) * (radius - 19));
-            int ny = cy + (int)(sinf(needleRad) * (radius - 19));
-            drawLine(cx + 1, cy + 1, nx + 1, ny + 1, T.card);
-            drawLine(cx, cy, nx, ny, needleCol);
-            drawRect(cx - 4, cy - 4, 8, 8, T.text);
-            drawText(fontTiny, channel, cx, cy + 12, T.text, true);
-        };
-
         if (zenMode) {
             const int left = 44, right = 1236, top = 72, bottom = 638;
             SDL_Color grid = T.card;
-            if (visMode != 5) {
-                for (int g = 0; g <= 4; g++) drawLine(left, top + g * 141, right, top + g * 141, grid);
-            }
+            for (int g = 0; g <= 4; g++) drawLine(left, top + g * 141, right, top + g * 141, grid);
             if (visMode == 0) {
                 int barW = (right - left) / SPECTRUM_BARS;
                 for (int b = 0; b < SPECTRUM_BARS; b++) {
@@ -830,8 +856,20 @@ int main(int argc, char* argv[]) {
                     }
                 }
             } else {
-                drawVuMeter(350, 492, 205, vuLeft, "LEFT");
-                drawVuMeter(930, 492, 205, vuRight, "RIGHT");
+                const int midY = 355;
+                drawLine(left, midY, right, midY, T.muted);
+                drawText(fontTiny, "L", left + 2, 92, T.accent);
+                drawText(fontTiny, "R", left + 2, 606, T.secondary);
+                for (int i = 0; i < 127; ++i) {
+                    int x1 = left + (i * (right - left)) / 127;
+                    int x2 = left + ((i + 1) * (right - left)) / 127;
+                    int y1L = midY - (int)(waveL[i] * 258.0f);
+                    int y2L = midY - (int)(waveL[i + 1] * 258.0f);
+                    int y1R = midY + (int)(waveR[i] * 258.0f);
+                    int y2R = midY + (int)(waveR[i + 1] * 258.0f);
+                    drawLine(x1, y1L, x2, y2L, T.accent);
+                    drawLine(x1, y1R, x2, y2R, T.secondary);
+                }
             }
             std::string zTitle = (currentTrack >= 0 && currentTrack < (int)tracks.size()) ? tracks[currentTrack].name : "WaveSX";
             if (zTitle != marqueeTrackTitle) {
@@ -844,11 +882,13 @@ int main(int argc, char* argv[]) {
         }
 
         // Header: a restrained instrument-style identity strip.
-        drawText(fontMed, "WAVESX", 42, 18, T.text);
-        drawText(fontTiny, "// P747 AUDIO DECK", 151, 25, T.accent);
+        drawText(fontMed, "WAVESX", 42, 16, T.text);
+        int brandTextW = 0, brandTextH = 0;
+        TTF_SizeUTF8(fontMed, "WAVESX", &brandTextW, &brandTextH);
+        drawText(fontMed, "/ P747 AUDIO DECK", 42 + brandTextW + 14, 16, T.accent);
         char headerInfo[180];
         snprintf(headerInfo, sizeof(headerInfo), "%s  /  %s  /  %s",
-            T.name,
+            langIdx ? themeNamesRu[themeIdx] : T.name,
             langIdx ? visNamesRu[visMode] : visNamesEn[visMode],
             langIdx ? modeNamesRu[curMode] : modeNamesEn[curMode]);
         drawTextFit(fontTiny, headerInfo, 520, 25, 690, T.muted);
@@ -859,10 +899,20 @@ int main(int argc, char* argv[]) {
         drawRect(40, 78, 770, 250, T.panel);
         drawRect(40, 78, 770, 250, T.card, false);
         drawText(fontTiny,
-            visMode == 5 ? (langIdx ? "УРОВЕНЬ СИГНАЛА / VU" : "SIGNAL LEVEL / VU")
-                         : (langIdx ? "СИГНАЛ / REALTIME" : "SIGNAL / REALTIME"),
+            visMode == 5 ? (langIdx ? "СТЕРЕОСИГНАЛ / L-R" : "STEREO WAVEFORM / L-R")
+                         : (langIdx ? "СИГНАЛ / В РЕАЛЬНОМ ВРЕМЕНИ" : "SIGNAL / REALTIME"),
             58, 91, T.muted);
-        if (visMode != 5) {
+        if (visMode == 5) {
+            const int midY = 205;
+            drawLine(82, midY, 792, midY, T.muted);
+            for (int g = 1; g < 4; ++g) drawLine(82, 118 + g * 43, 792, 118 + g * 43, T.card);
+            for (int g = 0; g < 9; ++g) {
+                int gx = 92 + g * 86;
+                drawLine(gx, 118, gx, 312, T.card);
+            }
+            drawText(fontTiny, "L", 58, 119, T.accent);
+            drawText(fontTiny, "R", 58, 298, T.secondary);
+        } else {
             drawText(fontTiny, "L", 58, 119, T.muted);
             drawText(fontTiny, "R", 58, 298, T.muted);
             for (int g = 0; g < 5; g++) {
@@ -932,14 +982,26 @@ int main(int argc, char* argv[]) {
                 }
             }
         } else {
-            drawVuMeter(250, 245, 82, vuLeft, "L");
-            drawVuMeter(600, 245, 82, vuRight, "R");
+            const int midY = 205;
+            for (int i = 0; i < 127; ++i) {
+                int x1 = 88 + (i * 710) / 127;
+                int x2 = 88 + ((i + 1) * 710) / 127;
+                int y1L = midY - (int)(waveL[i] * 92.0f);
+                int y2L = midY - (int)(waveL[i + 1] * 92.0f);
+                int y1R = midY + (int)(waveR[i] * 92.0f);
+                int y2R = midY + (int)(waveR[i + 1] * 92.0f);
+                drawLine(x1, y1L, x2, y2L, T.accent);
+                drawLine(x1, y1R, x2, y2R, T.secondary);
+            }
         }
 
         // Track deck: the title and playback state get the visual priority.
         drawRect(830, 78, 410, 250, T.panel);
         drawRect(830, 78, 410, 250, T.card, false);
-        drawText(fontTiny, "NOW PLAYING   /   01", 850, 91, T.muted);
+        char nowPlayingLabel[80];
+        int trackNumber = (currentTrack >= 0) ? (currentTrack + 1) : 0;
+        snprintf(nowPlayingLabel, sizeof(nowPlayingLabel), langIdx ? "СЕЙЧАС ИГРАЕТ  /  %d" : "NOW PLAYING  /  %d", trackNumber);
+        drawText(fontTiny, nowPlayingLabel, 850, 91, T.muted);
         drawRect(1195, 92, 10, 10, isPlaying ? T.accent : T.secondary);
         drawText(fontTiny, isPlaying ? (langIdx ? "ИГРАЕТ" : "PLAYING") : (langIdx ? "ПАУЗА" : "PAUSED"), 1182, 108, isPlaying ? T.accent : T.secondary, true);
 
@@ -965,8 +1027,9 @@ int main(int argc, char* argv[]) {
         }
         drawLine(850, 239, 1220, 239, T.card);
         char deckStats[160];
-        snprintf(deckStats, sizeof(deckStats), "VOL  %d%%       SPEED  %.2fx", (int)(curVol * 100.0f), curSpd);
-        drawText(fontTiny, deckStats, 850, 252, T.text);
+        if (langIdx) snprintf(deckStats, sizeof(deckStats), "ГРОМКОСТЬ  %d%%     СКОРОСТЬ  %.2fx", (int)(curVol * 100.0f), curSpd);
+        else snprintf(deckStats, sizeof(deckStats), "VOLUME  %d%%     SPEED  %.2fx", (int)(curVol * 100.0f), curSpd);
+        drawTextFit(fontTiny, deckStats, 850, 252, 365, T.text);
         drawText(fontTiny, langIdx ? "X  РЕЖИМ ПОВТОРА" : "X  PLAY MODE", 850, 283, T.muted);
         drawText(fontTiny, langIdx ? "Y  СМЕНИТЬ ВИЗУАЛИЗАТОР" : "Y  CHANGE VISUALIZER", 850, 303, T.muted);
 
@@ -990,7 +1053,7 @@ int main(int argc, char* argv[]) {
 
         if (activeTab == 0) {
             drawText(fontTiny, langIdx ? "ТРЕКИ НА SD-КАРТЕ" : "TRACKS ON SD CARD", 58, 410, T.muted);
-            drawText(fontTiny, langIdx ? "A  ВОСПРОИЗВЕСТИ" : "A  PLAY SELECTED", 1220, 410, T.muted, true);
+            drawTextFitRight(fontTiny, langIdx ? "A  ВОСПРОИЗВЕСТИ" : "A  PLAY SELECTED", 1222, 410, 300, T.muted);
             if (tracks.empty()) {
                 drawText(fontMed, langIdx ? "Добавь MP3 или WAV в папку sdmc:/music/" : "Add MP3 or WAV files to sdmc:/music/", 640, 535, T.muted, true);
             } else {
@@ -1007,15 +1070,15 @@ int main(int argc, char* argv[]) {
                     snprintf(number, sizeof(number), "%02d", i + 1);
                     drawText(fontTiny, number, 84, y + 9, active ? T.secondary : T.muted);
                     drawTextFit(fontMed, tracks[i].name, 128, y + 7, 890, selected ? T.text : T.muted);
-                    if (active) drawText(fontTiny, "NOW", 1170, y + 10, T.accent);
+                    if (active) drawTextFitRight(fontTiny, langIdx ? "СЕЙЧАС" : "NOW", 1210, y + 10, 78, T.accent);
                     drawLine(84, y + 37, 1220, y + 37, T.card);
                 }
             }
         } else if (activeTab == 1) {
             char eqHdr[150];
-            snprintf(eqHdr, sizeof(eqHdr), "%s  /  %s", langIdx ? "ПРЕСЕТ" : "PRESET", g_presets[presetIdx].name);
+            snprintf(eqHdr, sizeof(eqHdr), "%s  /  %s", langIdx ? "ПРЕСЕТ" : "PRESET", langIdx ? presetNamesRu[presetIdx] : g_presets[presetIdx].name);
             drawText(fontTiny, eqHdr, 58, 410, T.muted);
-            drawText(fontTiny, langIdx ? "A  СМЕНИТЬ ПРЕСЕТ    ← / →  ВЫБОР ПОЛОСЫ    ↑ / ↓  УРОВЕНЬ" : "A  CHANGE PRESET    LEFT / RIGHT  BAND    UP / DOWN  GAIN", 1220, 410, T.muted, true);
+            drawTextFitRight(fontTiny, langIdx ? "A  ПРЕСЕТ    ← →  ПОЛОСА    ↑ ↓  УРОВЕНЬ" : "A  PRESET    LEFT / RIGHT  BAND    UP / DOWN  GAIN", 1222, 410, 650, T.muted);
 
             const int baseY = 540;
             const int railTop = 470;
@@ -1060,7 +1123,7 @@ int main(int argc, char* argv[]) {
             snprintf(fxValues[0], sizeof(fxValues[0]), "%s", langIdx ? modeNamesRu[curMode] : modeNamesEn[curMode]);
             snprintf(fxValues[1], sizeof(fxValues[1]), "%.2fx", curSpd);
             snprintf(fxValues[2], sizeof(fxValues[2]), "%d%%", (int)(curVol * 100.0f));
-            snprintf(fxValues[3], sizeof(fxValues[3]), "%s", T.name);
+            snprintf(fxValues[3], sizeof(fxValues[3]), "%s", langIdx ? themeNamesRu[themeIdx] : T.name);
             snprintf(fxValues[4], sizeof(fxValues[4]), "%s", langIdx ? "РУССКИЙ" : "ENGLISH");
             for (int k = 0; k < 5; k++) {
                 int y = 425 + k * 47;
@@ -1073,46 +1136,54 @@ int main(int argc, char* argv[]) {
                 drawTextFitRight(fontMed, fxValues[k], 1218, y + 8, 350, selected ? T.secondary : T.accent);
                 drawLine(82, y + 40, 1218, y + 40, T.card);
             }
-            drawText(fontTiny, langIdx ? "ВВЕРХ / ВНИЗ  ВЫБОР    A / ВЛЕВО / ВПРАВО  ИЗМЕНИТЬ" : "UP / DOWN  SELECT    A / LEFT / RIGHT  CHANGE", 640, 666, T.muted, true);
+            drawTextFitCentered(fontTiny, langIdx ? "↑ / ↓  ПЕРЕМЕЩЕНИЕ    A / ← / →  ИЗМЕНИТЬ" : "UP / DOWN  MOVE    A / LEFT / RIGHT  CHANGE", 640, 657, 1120, T.muted);
         }
 
-        // Clear control legend: each physical button is separated from its action.
-        drawLine(40, 678, 1240, 678, T.card);
-        int hintX = 52;
-        const int hintY = 687;
-        auto drawKeyHint = [&](const char* key, const char* action) {
-            int keyW = 0, keyH = 0, actionW = 0, actionH = 0;
-            TTF_SizeUTF8(fontTiny, key, &keyW, &keyH);
-            TTF_SizeUTF8(fontTiny, action, &actionW, &actionH);
-            int boxW = keyW + 12;
-            drawRect(hintX, hintY, boxW, 21, T.panel);
-            drawRect(hintX, hintY, boxW, 21, T.card, false);
-            drawText(fontTiny, key, hintX + 6, hintY + 3, T.accent);
-            drawText(fontTiny, action, hintX + boxW + 6, hintY + 3, T.muted);
-            hintX += boxW + actionW + 18;
-        };
+        // Compact control legend. Items wrap to a second row instead of leaving the screen.
+        drawLine(40, 676, 1240, 676, T.card);
+        std::vector<std::pair<std::string, std::string>> hints;
         if (langIdx) {
-            drawKeyHint("A", "Выбор");
-            drawKeyHint("B", "Пауза");
-            drawKeyHint("ZL/ZR", "Раздел");
-            drawKeyHint("← →", "Трек");
-            drawKeyHint("L / R", "±5 сек");
-            drawKeyHint("RS", "Звук / скорость");
-            drawKeyHint("Y", "Визуализатор");
-            drawKeyHint("-", "Тема");
-            drawKeyHint("ZL+ZR", "Чистый экран");
-            drawKeyHint("+", "Выход");
+            hints.push_back({"A", "Выбор"});
+            hints.push_back({"B", "Пауза"});
+            hints.push_back({"ZL/ZR", "Разделы"});
+            hints.push_back({"← →", activeTab == 1 ? "Полоса" : "Трек"});
+            hints.push_back({"L/R", "±5 сек"});
+            hints.push_back({"RS", "Звук/скорость"});
+            hints.push_back({"Y", "Визуализатор"});
+            hints.push_back({"−", "Тема"});
+            hints.push_back({"ZL+ZR", "Чистый экран"});
+            hints.push_back({"+", "Выход"});
         } else {
-            drawKeyHint("A", "Select");
-            drawKeyHint("B", "Pause");
-            drawKeyHint("ZL/ZR", "Tab");
-            drawKeyHint("← →", "Track");
-            drawKeyHint("L / R", "Seek ±5s");
-            drawKeyHint("RS", "Volume / speed");
-            drawKeyHint("Y", "Visualizer");
-            drawKeyHint("-", "Theme");
-            drawKeyHint("ZL+ZR", "Clean view");
-            drawKeyHint("+", "Exit");
+            hints.push_back({"A", "Select"});
+            hints.push_back({"B", "Pause"});
+            hints.push_back({"ZL/ZR", "Tabs"});
+            hints.push_back({"← →", activeTab == 1 ? "Band" : "Track"});
+            hints.push_back({"L/R", "±5 sec"});
+            hints.push_back({"RS", "Volume/Speed"});
+            hints.push_back({"Y", "Visualizer"});
+            hints.push_back({"−", "Theme"});
+            hints.push_back({"ZL+ZR", "Clean screen"});
+            hints.push_back({"+", "Exit"});
+        }
+
+        int hintX = 52;
+        int hintY = 681;
+        const int hintBoxH = 17;
+        for (const auto& item : hints) {
+            int keyW = 0, keyH = 0, actionW = 0, actionH = 0;
+            TTF_SizeUTF8(fontTiny, item.first.c_str(), &keyW, &keyH);
+            TTF_SizeUTF8(fontTiny, item.second.c_str(), &actionW, &actionH);
+            const int boxW = keyW + 10;
+            const int itemW = boxW + 5 + actionW + 14;
+            if (hintX + itemW > 1230) {
+                hintX = 52;
+                hintY += 19;
+            }
+            drawRect(hintX, hintY, boxW, hintBoxH, T.panel);
+            drawRect(hintX, hintY, boxW, hintBoxH, T.card, false);
+            drawText(fontTiny, item.first.c_str(), hintX + 5, hintY + 1, T.accent);
+            drawText(fontTiny, item.second.c_str(), hintX + boxW + 5, hintY + 1, T.muted);
+            hintX += itemW;
         }
 
         SDL_RenderPresent(ren);
@@ -1127,6 +1198,10 @@ int main(int argc, char* argv[]) {
     closeStreamLocked();
     SDL_UnlockMutex(g_player.mtx);
     SDL_DestroyMutex(g_player.mtx);
+    for (CachedText& entry : textCache) {
+        if (entry.texture) SDL_DestroyTexture(entry.texture);
+    }
+    textCache.clear();
     TTF_CloseFont(fontHero);
     TTF_CloseFont(fontMed);
     TTF_CloseFont(fontTiny);
